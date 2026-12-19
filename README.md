@@ -1,4 +1,4 @@
-# CivicFlow
+﻿# CivicFlow
 
 Прототип интеллектуальной системы маршрутизации обращений граждан (командный магистерский pet-проект).
 ТЗ: [`docs/CivicFlow_TZ_po_uchastnikam_i_modulyam.docx`](docs/CivicFlow_TZ_po_uchastnikam_i_modulyam.docx).
@@ -97,7 +97,10 @@ needs_review | … → (review: accept/correct) → ready_for_confirmation → (
 app/
   api/            # FastAPI: routes/, schemas.py (контракт с frontend), errors.py
   agent/          # state.py, tools_registry.py, tools.py, base.py (протокол Agent), rule_based_agent.py
-  ai/             # schemas.py (контракт анализа, п. 5.3 ТЗ), rule_based.py (заглушка без LLM)
+  ai/             # schemas.py (общий контракт), extraction.py/llm_service.py/prompts.py/
+                  # heuristics.py/policy.py — анализ Участника 1, rule_based.py — заглушка
+  ui/             # Streamlit-интерфейс сотрудника: app.py, store.py, models.py, mock_data.py
+  config.py       # совместимый алиас на app.core.config (один Settings на весь проект)
   guardrails/     # validators.py — проверка маршрута
   services/       # статусы, анализ, решения, маршрутизация, дубли, сроки, аналитика
   db/             # models.py, session.py, seed.py, migrations/ (Alembic)
@@ -120,17 +123,23 @@ PostgreSQL (в Docker) или SQLite (локально и в тестах). Та
 
 ## Тесты и CI
 
-`pytest -q`: 69 тестов, включая неизвестный ID, некорректный ввод, недоступность LLM, падение агента,
-зацикливание, повторное подтверждение и сохранность данных после перезапуска. Отдельный тест сверяет
-миграции с моделями (`alembic check`).
+`pytest -q`: 140 тестов (backend + análisis Участника 1 + UI-смоук), включая неизвестный ID,
+некорректный ввод, недоступность LLM, падение агента, зацикливание, повторное подтверждение
+и сохранность данных после перезапуска. Отдельный тест сверяет миграции с моделями (`alembic check`).
 
 GitHub Actions (`.github/workflows/ci.yml`) запускает тесты на SQLite и на PostgreSQL, гоняет миграции
 вверх и вниз и делает смоук-тест `docker compose`.
 
 ## Как подключить LLM и агента (участникам 1 и 2)
 
-* **Участник 1:** `app/ai/extraction.py` с функцией `extract(text: str) -> AnalysisResult` (схема в
-  `app/ai/schemas.py`), затем `EXTRACTOR=llm`.
+* **Участник 1 (реализовано):** `app/ai/extraction.py` — `analyze_request(text) -> AnalysisEnvelope`
+  и адаптер `extract(text) -> AnalysisResult` для backend; схема в `app/ai/schemas.py`.
+  Провайдеры GigaChat/OpenAI/mock и деградация без ключа — `app/ai/llm_service.py`.
+  Включение в API/агента: `EXTRACTOR=llm` (в `.env`).
+* **Интерфейс сотрудника (Участник 1):** `streamlit run streamlit_app.py`, затем
+  http://localhost:8501. По умолчанию демо-данные (`UI_DATA_SOURCE=mock`);
+  `UI_DATA_SOURCE=api` подключает backend через `API_BASE_URL`, при недоступности —
+  предупреждение и возврат к демо-данным.
 * **Участник 2:** `app/agent/agent.py` с классом `LLMAgent` по протоколу `app/agent/base.py`.
   Описание инструментов для function calling: `tools.specs()`, вызов: `tools.call(name, args, decision=..., token_usage=...)`.
   Трассировка, лимиты и запись в `state` уже сделаны. Недоступность модели сообщается через
