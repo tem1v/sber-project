@@ -29,6 +29,10 @@ DEPARTMENTS = [
     ("SOC", "Управление социальной защиты", "Пособия, льготы, поддержка", "soc@demo.local", "soc"),
     ("EDU", "Отдел образования", "Школы и детские сады", "edu@demo.local", "edu"),
     ("EDDS", "Единая дежурно-диспетчерская служба", "Аварии и угрозы жизни/здоровью", "edds@demo.local", "edds"),
+    ("HEALTH", "Управление здравоохранения", "Поликлиники, больницы, лекарственное обеспечение", "health@demo.local", "health"),
+    ("ECO", "Отдел экологии", "Качество воздуха, выбросы, зелёные насаждения", "eco@demo.local", "eco"),
+    ("BUILD", "Управление строительства и архитектуры", "Стройки, землепользование, разрешения", "build@demo.local", "build"),
+    ("TRADE", "Отдел потребительского рынка", "Незаконная торговля, реклама, вывески", "trade@demo.local", "trade"),
     ("ARCHIVE", "Архивный отдел (упразднён)", "Неактивное ведомство для проверок", None, None),
 ]
 
@@ -49,6 +53,11 @@ RULES = [
     ("Транспорт", None, "TRANSPORT", 30, 0),
     ("Социальная защита", None, "SOC", 30, 0),
     ("Образование", None, "EDU", 30, 0),
+    ("Здравоохранение", None, "HEALTH", 30, 0),
+    ("Экология", None, "ECO", 30, 0),
+    ("Строительство", None, "BUILD", 30, 0),
+    ("Торговля и реклама", None, "TRADE", 30, 0),
+    ("Безопасность", None, "EDDS", 3, 0),
 ]
 
 DEMO_REQUESTS = [
@@ -68,15 +77,19 @@ DEMO_REQUESTS = [
 
 
 def seed_reference_data(db: Session) -> None:
-    if db.scalar(select(func.count(Department.id))):
-        return
-    by_code: dict[str, Department] = {}
+    """Идемпотентно: добавляет только недостающие ведомства и правила (существующие не трогает)."""
+    by_code: dict[str, Department] = {d.code: d for d in db.scalars(select(Department))}
     for code, name, descr, contact, queue in DEPARTMENTS:
+        if code in by_code:
+            continue
         dept = Department(code=code, name=name, description=descr, contact=contact, queue=queue, active=code != "ARCHIVE")
         db.add(dept)
         by_code[code] = dept
     db.flush()
+    existing = {(r.topic, r.subtopic, r.department_id) for r in db.scalars(select(RoutingRule))}
     for topic, sub, code, days, prio in RULES:
+        if (topic, sub, by_code[code].id) in existing:
+            continue
         db.add(
             RoutingRule(
                 topic=topic, subtopic=sub, department_id=by_code[code].id,

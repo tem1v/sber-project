@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.agent.state import SimilarCandidate, ValidationResult
 from app.ai.schemas import AnalysisResult
 from app.core.enums import URGENT_LEVELS
-from app.core.taxonomy import ADDRESS_REQUIRED_TOPICS
+from app.core.taxonomy import ADDRESS_REQUIRED_TOPICS, canonical_topic
 from app.db.models import Department
 from app.services.routing import rule_links_topic_to_department
 
@@ -54,7 +54,7 @@ def validate_route(
 
     if analysis.missing_information:
         raise_to("clarify", "Не хватает сведений: " + ", ".join(analysis.missing_information))
-    elif not analysis.address.raw and topic in ADDRESS_REQUIRED_TOPICS:
+    elif not analysis.address.raw and canonical_topic(topic) in ADDRESS_REQUIRED_TOPICS:
         raise_to("clarify", f"Для темы «{topic}» нужен адрес или ориентир")
 
     if analysis.address.raw and not _address_in_text(analysis.address.raw, text):

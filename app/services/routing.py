@@ -5,11 +5,13 @@ from sqlalchemy.orm import Session
 
 from app.agent.state import DepartmentCandidate
 from app.ai.schemas import Topic
+from app.core.taxonomy import canonical_topic
 from app.db.models import Department, RoutingRule
 
 
 def find_rule(db: Session, topic: str, subtopic: str | None) -> RoutingRule | None:
     """Самое специфичное активное правило: сначала с подтемой, затем общее по теме."""
+    topic = canonical_topic(topic) or topic
     stmt = (
         select(RoutingRule)
         .join(Department)
@@ -48,6 +50,7 @@ def find_department_candidates(db: Session, topics: list[Topic]) -> list[Departm
 def rule_links_topic_to_department(db: Session, topic: str | None, department_id: int) -> bool:
     if not topic:
         return False
+    topic = canonical_topic(topic)
     stmt = select(RoutingRule.id).where(
         RoutingRule.active.is_(True), RoutingRule.topic == topic, RoutingRule.department_id == department_id
     )

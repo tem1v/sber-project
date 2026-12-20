@@ -626,23 +626,59 @@ class ApiError(StoreError):
     """Ошибка backend API (интерфейс показывает её пользователю)."""
 
 
-class ApiDataSource:
-    """Минимальный клиент будущего backend (ТЗ п. 6.3).
+# Каналы интерфейса -> enum backend (app.core.enums.Channel).
+_CHANNEL_TO_API = {
+    "сайт": "web",
+    "электронная почта": "email",
+    "соцсети": "social",
+    "телефон": "phone",
+    "личный приём": "visit",
+    "демо-форма": "other",
+}
+_CHANNEL_FROM_API = {
+    "web": "сайт",
+    "email": "электронная почта",
+    "social": "соцсети",
+    "phone": "телефон",
+    "visit": "личный приём",
+    "other": "другое",
+}
+_DECISION_FROM_API = {"request_clarification": "clarify"}
+_DRAFT_STATUS_FROM_API = {"pending": "prepared", "confirmed": "confirmed", "cancelled": "rejected"}
 
-    Реализует те же методы, что MockStore, через HTTP. Нужен, чтобы переключить
-    интерфейс на API одной переменной окружения, когда backend будет готов.
-    Формат ответов предполагается совместимым с моделями `app.ui.models`.
+
+def _api_error_message(response) -> str:
+    try:
+        body = response.json()
+    except ValueError:
+        return f"Backend вернул HTTP {response.status_code}: {response.text[:300]}"
+    if isinstance(body, dict) and body.get("message"):
+        details = body.get("details")
+        extra = f" ({details})" if details and not isinstance(details, (dict, list)) else ""
+        return f"{body['message']}{extra} [{body.get('code', response.status_code)}]"
+    return f"Backend вернул HTTP {response.status_code}: {str(body)[:300]}"
+
+
+class ApiDataSource:
+    """HTTP-клиент backend (`/api/v1`, ТЗ п. 6.3) с тем же интерфейсом, что у MockStore.
+
+    Backend отдаёт карточку в своём формате (`{request, analysis, similar, drafts, ...}`,
+    числовые id, каналы `web/email/...`). Здесь она переводится в `RequestRecord`
+    интерфейса, а решения сотрудника — обратно в формат API.
     """
 
     def __init__(self, base_url: str, *, reviewer: str = "demo.operator") -> None:
         import httpx  # локальный импорт: mock-режиму httpx не нужен
 
-        self._client = httpx.Client(base_url=base_url.rstrip("/"), timeout=30.0)
+        self._client = httpx.Client(base_url=base_url.rstrip("/"), timeout=60.0)
         self._reviewer = reviewer
+        self._departments: dict[str, dict] = {}
 
+    # ── транспорт ────────────────────────────────────────────
     def ping(self, timeout: float = 5.0) -> None:
-        """Быстрая проверка доступности backend перед выбором источника данных."""
+        """Проверка доступности backend и загрузка справочника ведомств."""
         self._request("GET", "/api/v1/requests", params={"limit": 1}, timeout=timeout)
+        self._load_departments()
 
     def _get(self, path: str, **params) -> object:
         return self._request("GET", path, params=params)
@@ -655,77 +691,288 @@ class ApiDataSource:
         except httpx.HTTPError as exc:
             raise ApiError(f"Backend недоступен: {exc}") from exc
         if response.status_code >= 400:
-            raise ApiError(f"Backend вернул HTTP {response.status_code}: {response.text[:300]}")
+            raise ApiError(_api_error_message(response))
         return response.json()
 
-    def _record(self, payload: object) -> RequestRecord:
+    # ── справочник ведомств ──────────────────────────────────
+    def _load_departments(self) -> None:
+        """Подменить демо-справочник интерфейса справочником backend (id — строки)."""
+        from app.core.taxonomy import TOPIC_ALIASES
+        from app.db.seed import RULES
+        from app.ui import mock_data
+
+        payload = self._get("/api/v1/departments")
+        topics_by_code: dict[str, set[str]] = {}
+        for topic, _sub, code, _days, _prio in RULES:
+            names = topics_by_code.setdefault(code, set())
+            names.add(topic)
+            names.update(alias for alias, canon in TOPIC_ALIASES.items() if canon == topic)
+
+        departments = [
+            {
+                "id": str(item["id"]),
+                "name": item["name"],
+                "responsibility": item.get("description") or "",
+                "territory": "—",
+                "contact": item.get("contact") or "—",
+                "topics": tuple(sorted(topics_by_code.get(item["code"], set()))),
+            }
+            for item in payload
+        ]
+        fallback = mock_data.FALLBACK_DEPARTMENT
+        mock_data.DEPARTMENTS[:] = departments
+        mock_data.DEPARTMENT_BY_ID.clear()
+        mock_data.DEPARTMENT_BY_ID.update({item["id"]: item for item in departments})
+        mock_data.DEPARTMENT_BY_ID[fallback["id"]] = fallback
+        self._departments = {item["id"]: item for item in departments}
+
+    # ── перевод карточки backend -> RequestRecord ────────────
+    def _envelope(self, analysis: dict | None) -> AnalysisEnvelope | None:
+        if not analysis:
+            return None
+        from app.ai.schemas import AnalysisResult, RunMeta
+
+        result = AnalysisResult.model_validate(analysis["extracted"])
+        model = analysis.get("model_version") or result.model_version
+        meta = RunMeta(
+            provider="backend",
+            model=model,
+            prompt_version=analysis.get("prompt_version") or "—",
+            created_at=analysis["created_at"],
+            degraded=model in {"heuristic-demo-analyzer", "rule-based-0.1"},
+        )
+        return AnalysisEnvelope(result=result, meta=meta)
+
+    def _record(self, detail: dict) -> RequestRecord:
         from pydantic import ValidationError
 
         try:
-            return RequestRecord.model_validate(payload)
-        except ValidationError as exc:
+            return self._to_record(detail)
+        except (ValidationError, KeyError, TypeError) as exc:
             raise ApiError(f"Backend вернул карточку не по контракту: {exc}") from exc
 
-    def list(self, **filters) -> list[RequestRecord]:
-        payload = self._get("/api/v1/requests", **{k: v for k, v in filters.items() if v})
-        items = payload.get("items", payload) if isinstance(payload, dict) else payload
-        return [self._record(item) for item in items]
+    def _to_record(self, detail: dict) -> RequestRecord:
+        req = detail["request"]
+        route = detail.get("route_check") or {}
+        candidates = detail.get("department_candidates") or []
+        deadline = detail.get("deadline") or {}
+
+        reasons = list(route.get("reasons") or []) + list(route.get("warnings") or [])
+        status_reason = "; ".join(reasons) or None
+
+        reviews = detail.get("reviews") or []
+        review = None
+        if reviews:
+            last = reviews[-1]
+            review = ReviewRecord(
+                reviewer=last.get("reviewer") or "—",
+                decision=_DECISION_FROM_API.get(last["decision"], last["decision"]),
+                corrected_fields={k: str(v) for k, v in (last.get("corrected_fields") or {}).items() if v is not None},
+                comment=last.get("comment"),
+                created_at=last["created_at"],
+            )
+
+        drafts = [d for d in detail.get("drafts") or [] if d.get("status") != "cancelled"]
+        draft = None
+        if drafts:
+            last = drafts[-1]
+            draft = ActionDraft(
+                action_type=last["action_type"],
+                payload=last.get("payload") or {},
+                status=_DRAFT_STATUS_FROM_API.get(last["status"], "prepared"),
+                prepared_at=last["created_at"],
+                confirmed_by=last.get("confirmed_by"),
+                confirmed_at=last.get("confirmed_at"),
+            )
+
+        similar = [
+            SimilarCase(
+                request_id=str(link["related_request_id"]),
+                summary=link.get("related_summary") or "—",
+                similarity=min(1.0, max(0.0, float(link.get("similarity_score") or 0.0))),
+                status=link.get("related_status") or "needs_review",
+                link_status=link.get("status") or "candidate",
+            )
+            for link in detail.get("similar") or []
+        ]
+
+        department_id = req.get("department_id")
+        return RequestRecord(
+            id=str(req["id"]),
+            channel=_CHANNEL_FROM_API.get(req["source_channel"], req["source_channel"]),
+            raw_text=req["raw_text"],
+            received_at=req["received_at"],
+            created_at=req["created_at"],
+            status=req["status"],
+            status_reason=status_reason,
+            analysis=self._envelope(detail.get("analysis")),
+            department_id=str(department_id) if department_id is not None else None,
+            department_name=req.get("department_name"),
+            department_reason=candidates[0]["explanation"] if candidates else None,
+            department_verified=bool(route.get("ok")) and department_id is not None,
+            deadline_at=deadline.get("due_at"),
+            deadline_note=deadline.get("calculation_note"),
+            similar=similar,
+            review=review,
+            draft=draft,
+            registration_no=req.get("registration_number"),
+            trace=self._trace(req["id"]),
+        )
+
+    def _trace(self, request_id: int | str) -> list[TraceStep]:
+        import json
+
+        try:
+            payload = self._get(f"/api/v1/requests/{request_id}/trace")
+        except ApiError:
+            return []
+        steps: list[TraceStep] = []
+        runs = payload.get("runs") or []
+        if not runs:
+            return steps
+        for step in runs[-1].get("steps") or []:  # последний запуск агента
+            usage = step.get("token_usage") or {}
+            tokens = sum(v for v in usage.values() if isinstance(v, int)) if isinstance(usage, dict) else None
+            result = step.get("result")
+            steps.append(
+                TraceStep(
+                    step_no=step["step_no"],
+                    tool_name=step["tool_name"],
+                    arguments=step.get("arguments") or {},
+                    result=json.dumps(result, ensure_ascii=False)[:500] if result is not None else "—",
+                    duration_ms=step.get("duration_ms") or 0,
+                    tokens=tokens or None,
+                    at=step["created_at"],
+                    error=step.get("error"),
+                    model_decision=step.get("decision"),
+                )
+            )
+        return steps
+
+    # ── операции (тот же интерфейс, что у MockStore) ─────────
+    def list(
+        self,
+        *,
+        statuses: list[str] | None = None,
+        urgencies: list[str] | None = None,
+        department_id: str | None = None,
+        query: str | None = None,
+    ) -> list[RequestRecord]:
+        params: dict[str, object] = {"limit": 200}
+        if statuses:
+            params["status"] = list(statuses)
+        if department_id and department_id.isdigit():
+            params["department_id"] = int(department_id)
+        if query:
+            params["q"] = query
+        payload = self._request("GET", "/api/v1/requests", params=params)
+        items = payload.get("items", []) if isinstance(payload, dict) else payload
+        records = [self.get(str(item["id"])) for item in items]
+        if urgencies:
+            selected = set(urgencies)
+            records = [r for r in records if r.analysis and r.analysis.result.urgency.level in selected]
+        return records
 
     def get(self, request_id: str) -> RequestRecord:
         return self._record(self._get(f"/api/v1/requests/{request_id}"))
 
     def create(self, text: str, channel: str = "сайт", received_at=None, *, analyzer=None) -> RequestRecord:
-        payload = self._request(
-            "POST",
-            "/api/v1/requests",
-            json={"raw_text": text, "source_channel": channel},
-        )
-        return self._record(payload)
+        if not text or not text.strip():
+            raise StoreError("Текст обращения не может быть пустым.")
+        body: dict[str, object] = {"raw_text": text.strip(), "source_channel": _CHANNEL_TO_API.get(channel, "other")}
+        if received_at is not None:
+            body["received_at"] = received_at.isoformat()
+        created = self._request("POST", "/api/v1/requests", json=body)
+        return self.analyze(str(created["id"]))
 
     def analyze(self, request_id: str, *, analyzer=None) -> RequestRecord:
+        # Анализ выполняет агент backend; analyzer интерфейса здесь не используется.
         self._request("POST", f"/api/v1/requests/{request_id}/analyze")
         return self.get(request_id)
 
     def submit_review(self, request_id: str, decision: str, *, corrected_fields=None, comment=None, reviewer=None) -> RequestRecord:
-        self._request(
-            "POST",
-            f"/api/v1/requests/{request_id}/review",
-            json={
-                "decision": decision,
-                "corrected_fields": corrected_fields or {},
-                "comment": comment,
-                "reviewer": reviewer or self._reviewer,
-            },
-        )
+        fields = {k: v for k, v in (corrected_fields or {}).items() if v not in (None, "")}
+        if "department_id" in fields:
+            dep = str(fields["department_id"])
+            if not dep.isdigit():
+                raise StoreError("Выбранного ведомства нет в справочнике backend. Выберите другое.")
+            fields["department_id"] = int(dep)
+
+        api_decision = {"clarify": "request_clarification"}.get(decision, decision)
+        if api_decision == "accept" and fields:
+            api_decision = "correct"
+        elif api_decision == "correct" and not fields:
+            api_decision = "accept"
+
+        body: dict[str, object] = {
+            "decision": api_decision,
+            "comment": comment or None,
+            "reviewer": reviewer or self._reviewer,
+        }
+        if api_decision == "correct":
+            body["corrected_fields"] = fields
+        if api_decision == "request_clarification" and comment and comment.strip():
+            body["questions"] = [comment.strip()]
+        self._request("POST", f"/api/v1/requests/{request_id}/review", json=body)
         return self.get(request_id)
 
+    def _pending_draft_type(self, request_id: str) -> str | None:
+        record = self.get(request_id)
+        return record.draft.action_type if record.draft and record.draft.status == "prepared" else None
+
     def confirm_draft(self, request_id: str, *, user: str | None = None) -> RequestRecord:
+        kind = self._pending_draft_type(request_id)
+        path = "clarification" if kind == "clarification" else "confirm-registration"
         self._request(
             "POST",
-            f"/api/v1/requests/{request_id}/confirm-registration",
+            f"/api/v1/requests/{request_id}/{path}",
             json={"confirmed_by": user or self._reviewer},
         )
         return self.get(request_id)
 
     def reject_draft(self, request_id: str, *, user: str | None = None) -> RequestRecord:
+        # Отдельной отмены черновика в API нет: возвращаем обращение на ручную проверку.
         self._request(
             "POST",
             f"/api/v1/requests/{request_id}/review",
-            json={"decision": "reject", "reviewer": user or self._reviewer},
+            json={"decision": "escalate", "reviewer": user or self._reviewer, "comment": "Черновик отклонён сотрудником"},
         )
         return self.get(request_id)
 
     def set_link_decision(self, request_id: str, related_id: str, decision: str, *, reviewer=None) -> RequestRecord:
+        detail = self._get(f"/api/v1/requests/{request_id}")
+        link = next(
+            (l for l in detail.get("similar") or [] if str(l["related_request_id"]) == str(related_id)),
+            None,
+        )
+        if link is None:
+            raise StoreError(f"Связь с обращением {related_id} не найдена.")
         self._request(
-            "POST",
-            f"/api/v1/requests/{request_id}/links/{related_id}",
-            json={"decision": decision, "reviewer": reviewer or self._reviewer},
+            "PATCH",
+            f"/api/v1/requests/{request_id}/links/{link['id']}",
+            json={
+                "decision": "confirm" if decision == "confirmed" else "reject",
+                "reviewer": reviewer or self._reviewer,
+            },
         )
         return self.get(request_id)
 
     def analytics(self) -> dict:
-        payload = self._get("/api/v1/analytics/summary")
-        return payload if isinstance(payload, dict) else {}
+        summary = self._get("/api/v1/analytics/summary")
+        summary = summary if isinstance(summary, dict) else {}
+        records = self.list()
+        confidences = [r.analysis.result.overall_confidence for r in records if r.analysis]
+        return {
+            "total": summary.get("total", len(records)),
+            "by_status": summary.get("by_status", {}),
+            "by_topic": {k: v for k, v in (summary.get("by_topic") or {}).items() if k != "—"},
+            "by_department": {k: v for k, v in (summary.get("by_department") or {}).items() if k != "—"},
+            "avg_confidence": sum(confidences) / len(confidences) if confidences else 0.0,
+            "urgent": [r for r in records if r.analysis and r.analysis.result.urgency.level in URGENT_LEVELS],
+            "duplicates": [r for r in records if any(c.link_status == "confirmed" for c in r.similar)],
+            "technical_errors": summary.get("failed_runs", 0),
+            "correction_rate": summary.get("correction_rate") or 0.0,
+        }
 
     def close(self) -> None:
         self._client.close()

@@ -1,11 +1,11 @@
-﻿# CivicFlow
+# CivicFlow
 
 Прототип интеллектуальной системы маршрутизации обращений граждан (командный магистерский pet-проект).
 ТЗ: [`docs/CivicFlow_TZ_po_uchastnikam_i_modulyam.docx`](docs/CivicFlow_TZ_po_uchastnikam_i_modulyam.docx).
 
-В репозитории сейчас реализованы **backend, БД, тесты и деплой**. Для AI-части (LLM и агентный цикл)
-подготовлены контракты и встроенная заглушка на правилах (`rule_based`), поэтому сквозной сценарий
-работает уже сейчас, без API-ключей.
+Реализованы backend, БД, тесты и деплой, модуль анализа на LLM (GigaChat / OpenAI, без ключа —
+эвристический анализатор) и интерфейс сотрудника на Streamlit, подключённый к API.
+Сквозной сценарий работает без API-ключей.
 
 ## Быстрый старт
 
@@ -15,7 +15,11 @@
 docker compose up -d --build
 ```
 
+* интерфейс сотрудника: http://localhost:8501
 * Swagger: http://localhost:8000/docs
+* анализ — модулем LLM (`EXTRACTOR=llm`); с `GIGACHAT_AUTH_KEY` в `.env` — через GigaChat, без ключа —
+  эвристиками. Встроенная заглушка backend: `EXTRACTOR=rule_based docker compose up -d`
+* если порт 5432 занят: `DB_PORT=5433 docker compose up -d`
 * при старте применяются миграции и заливаются демо-данные (12 вымышленных обращений, прогнанных агентом);
   отключить: `SEED_DEMO=0 docker compose up -d`
 * полный сброс: `docker compose down -v`
@@ -123,7 +127,7 @@ PostgreSQL (в Docker) или SQLite (локально и в тестах). Та
 
 ## Тесты и CI
 
-`pytest -q`: 140 тестов (backend + análisis Участника 1 + UI-смоук), включая неизвестный ID,
+`pytest -q`: 157 тестов (backend, анализ Участника 1, интеграция LLM ↔ backend ↔ UI, UI-смоук), включая неизвестный ID,
 некорректный ввод, недоступность LLM, падение агента, зацикливание, повторное подтверждение
 и сохранность данных после перезапуска. Отдельный тест сверяет миграции с моделями (`alembic check`).
 
@@ -135,11 +139,15 @@ GitHub Actions (`.github/workflows/ci.yml`) запускает тесты на S
 * **Участник 1 (реализовано):** `app/ai/extraction.py` — `analyze_request(text) -> AnalysisEnvelope`
   и адаптер `extract(text) -> AnalysisResult` для backend; схема в `app/ai/schemas.py`.
   Провайдеры GigaChat/OpenAI/mock и деградация без ключа — `app/ai/llm_service.py`.
-  Включение в API/агента: `EXTRACTOR=llm` (в `.env`).
+  Включение в API/агента: `EXTRACTOR=llm` (в Docker включено по умолчанию). Темы модели
+  («жилищно-коммунальное хозяйство», …) приводятся к справочнику маршрутизации (`ЖКХ`, …) в
+  `app/ai/__init__.py::to_routing_taxonomy` (словарь — `app/core/taxonomy.py`); критичные обращения
+  получают тему «Аварийная ситуация» и уходят в ЕДДС.
 * **Интерфейс сотрудника (Участник 1):** `streamlit run streamlit_app.py`, затем
-  http://localhost:8501. По умолчанию демо-данные (`UI_DATA_SOURCE=mock`);
-  `UI_DATA_SOURCE=api` подключает backend через `API_BASE_URL`, при недоступности —
-  предупреждение и возврат к демо-данным.
+  http://localhost:8501. Локально по умолчанию демо-данные (`UI_DATA_SOURCE=mock`);
+  `UI_DATA_SOURCE=api` (в Docker по умолчанию) подключает backend через `API_BASE_URL`:
+  `ApiDataSource` в `app/ui/store.py` переводит карточку API в модели интерфейса и подгружает
+  справочник ведомств из backend. При недоступности backend — предупреждение и демо-данные.
 * **Участник 2:** `app/agent/agent.py` с классом `LLMAgent` по протоколу `app/agent/base.py`.
   Описание инструментов для function calling: `tools.specs()`, вызов: `tools.call(name, args, decision=..., token_usage=...)`.
   Трассировка, лимиты и запись в `state` уже сделаны. Недоступность модели сообщается через
