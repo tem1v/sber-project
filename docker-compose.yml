@@ -57,5 +57,21 @@ services:
       - "8501:8501"
     restart: unless-stopped
 
+  bot:
+    # Telegram-бот для граждан. Без TELEGRAM_BOT_TOKEN в .env спит и ничего не делает.
+    image: civicflow:local
+    depends_on:
+      api:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      BOT_BACKEND_URL: http://api:8000
+    command: ["python", "-m", "app.bot"]
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
 volumes:
   pgdata:

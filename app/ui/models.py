@@ -17,6 +17,7 @@ Status = Literal[
     "urgent_escalation",
     "ready_for_confirmation",
     "registered",
+    "resolved",
     "rejected",
     "failed",
     "duplicate_candidate",
@@ -32,6 +33,7 @@ STATUS_LABELS: dict[str, str] = {
     "urgent_escalation": "🚨 Срочная эскалация",
     "ready_for_confirmation": "📝 Готово к подтверждению",
     "registered": "✅ Зарегистрировано",
+    "resolved": "🏁 Выполнено",
     "rejected": "🚫 Отклонено",
     "failed": "⚠️ Ошибка анализа",
     "duplicate_candidate": "🔗 Кандидат в дубликаты",
@@ -121,3 +123,7 @@ class RequestRecord(BaseModel):
     draft: ActionDraft | None = None
     registration_no: str | None = None
     trace: list[TraceStep] = Field(default_factory=list)
+    citizen_replies: list[str] = Field(default_factory=list)
+    notifications: list[str] = Field(default_factory=list)
+    resolved_at: datetime | None = None
+    resolution_comment: str | None = None

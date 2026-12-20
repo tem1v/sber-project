@@ -8,9 +8,11 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.api.schemas import (
     AnalysisOut,
+    CitizenReplyOut,
     DeadlineOut,
     DraftOut,
     LinkOut,
+    NotificationOut,
     RequestCreate,
     RequestDetail,
     RequestListItem,
@@ -32,6 +34,7 @@ def create_request(db: Session, payload: RequestCreate) -> Request:
         received_at=payload.received_at or utcnow(),
         metadata_json=payload.metadata,
         status=RequestStatus.NEW.value,
+        citizen_chat_id=payload.citizen_chat_id,
     )
     db.add(req)
     db.commit()
@@ -59,6 +62,7 @@ def list_requests(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     q: str | None = None,
+    citizen_chat_id: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[RequestListItem], int]:
@@ -75,6 +79,8 @@ def list_requests(
         stmt = stmt.where(Request.received_at >= date_from)
     if date_to:
         stmt = stmt.where(Request.received_at <= date_to)
+    if citizen_chat_id:
+        stmt = stmt.where(Request.citizen_chat_id == citizen_chat_id)
     if q:
         like = f"%{q}%"
         stmt = stmt.where(or_(Request.raw_text.ilike(like), Request.summary.ilike(like), Request.address.ilike(like)))
@@ -138,6 +144,8 @@ def allowed_actions(req: Request) -> list[str]:
         actions.append("confirm_registration")
     if "clarification" in pending:
         actions.append("confirm_clarification")
+    if req.status == RequestStatus.REGISTERED:
+        actions.append("resolve")
     return actions
 
 
@@ -165,6 +173,8 @@ def build_detail(db: Session, req: Request) -> RequestDetail:
         deadline=DeadlineOut.model_validate(req.deadlines[-1]) if req.deadlines else None,
         drafts=[DraftOut.model_validate(d) for d in req.drafts],
         reviews=[ReviewOut.model_validate(r) for r in req.reviews],
+        citizen_replies=[CitizenReplyOut.model_validate(r) for r in req.citizen_replies],
+        notifications=[NotificationOut.model_validate(n) for n in req.notifications],
         allowed_actions=allowed_actions(req),
     )
 

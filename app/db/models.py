@@ -33,6 +33,8 @@ from app.core.enums import (
     DraftStatus,
     LinkStatus,
     LinkType,
+    NotificationKind,
+    NotificationStatus,
     RequestStatus,
     ReviewDecision,
     RunStatus,
@@ -91,6 +93,7 @@ class Request(Base):
         Index(None, "department_id"),
         Index(None, "topic"),
         Index(None, "priority"),
+        Index(None, "citizen_chat_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -110,6 +113,12 @@ class Request(Base):
     department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id", ondelete="SET NULL"))
     registration_number: Mapped[str | None] = mapped_column(String(32), unique=True)
 
+    # Обратная связь с гражданином (бот). Храним только идентификатор чата — без имени/телефона.
+    citizen_chat_id: Mapped[str | None] = mapped_column(String(64))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_by: Mapped[str | None] = mapped_column(String(64))
+    resolution_comment: Mapped[str | None] = mapped_column(Text)
+
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
@@ -123,6 +132,12 @@ class Request(Base):
     drafts: Mapped[list["ActionDraft"]] = relationship(order_by="ActionDraft.id", cascade="all, delete-orphan")
     deadlines: Mapped[list["Deadline"]] = relationship(order_by="Deadline.id", cascade="all, delete-orphan")
     runs: Mapped[list["AgentRun"]] = relationship(order_by="AgentRun.id", cascade="all, delete-orphan")
+    citizen_replies: Mapped[list["CitizenReply"]] = relationship(
+        order_by="CitizenReply.id", cascade="all, delete-orphan"
+    )
+    notifications: Mapped[list["Notification"]] = relationship(
+        order_by="Notification.id", cascade="all, delete-orphan"
+    )
 
 
 class RequestAnalysis(Base):
@@ -266,3 +281,41 @@ class ActionDraft(Base):
     confirmed_by: Mapped[str | None] = mapped_column(String(64))
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created_at()
+
+
+class CitizenReply(Base):
+    """Ответ гражданина на уточняющий вопрос. Исходный текст обращения не меняется."""
+
+    __tablename__ = "citizen_replies"
+    __table_args__ = (CheckConstraint("length(text) > 0", name="text_not_empty"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("requests.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class Notification(Base):
+    """Исходящее сообщение гражданину (outbox). Создаётся только действием сотрудника,
+    доставляется ботом; не теряется при перезапуске бота."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        CheckConstraint(sql_in("kind", NotificationKind), name="kind_valid"),
+        CheckConstraint(sql_in("status", NotificationStatus), name="status_valid"),
+        CheckConstraint(sql_in("channel", Channel), name="channel_valid"),
+        Index(None, "status", "channel"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("requests.id", ondelete="CASCADE"), index=True)
+    channel: Mapped[str] = mapped_column(String(32))
+    recipient: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(32))
+    text: Mapped[str] = mapped_column(Text)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default=NotificationStatus.PENDING.value)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

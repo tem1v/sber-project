@@ -16,6 +16,7 @@ docker compose up -d --build
 ```
 
 * интерфейс сотрудника: http://localhost:8501
+* Telegram-бот: сервис `bot`, включается токеном в `.env` (см. ниже)
 * Swagger: http://localhost:8000/docs
 * анализ — модулем LLM (`EXTRACTOR=llm`); с `GIGACHAT_AUTH_KEY` в `.env` — через GigaChat, без ключа —
   эвристиками. Встроенная заглушка backend: `EXTRACTOR=rule_based docker compose up -d`
@@ -64,6 +65,10 @@ curl localhost:8000/api/v1/requests/1/trace
 | POST | `/requests/{id}/confirm-registration` | Подтвердить регистрацию (только после черновика, идемпотентно) |
 | POST | `/requests/{id}/clarification` | Подтвердить отправку уточнения (идемпотентно) |
 | PATCH | `/requests/{id}/links/{link_id}` | Подтвердить или отклонить связь-дубликат (обращения не объединяются) |
+| POST | `/requests/{id}/resolve` | Отметить зарегистрированное обращение выполненным (идемпотентно) |
+| POST | `/requests/{id}/citizen-reply` | Ответ гражданина на уточнение (из бота); затем повторный `analyze` |
+| GET | `/notifications/pending` | Сообщения гражданам, ожидающие доставки (outbox для бота) |
+| POST | `/notifications/{id}/sent`, `/failed` | Результат доставки (после 5 неудачных попыток — `failed`) |
 | GET | `/requests/{id}/trace` | Запуски агента и шаги: инструмент, аргументы, результат, время, ошибки |
 | GET | `/departments` | Справочник ведомств |
 | GET | `/analytics/summary` | Сводка по статусам, темам, ведомствам, срочным, дублям, доля исправлений и техошибок |
@@ -77,12 +82,40 @@ curl localhost:8000/api/v1/requests/1/trace
 ```
 new → analyzing → needs_review | needs_clarification | urgent_escalation | duplicate_candidate
                 ↘ failed (LLM/агент упал; можно повторить analyze)
-needs_review | … → (review: accept/correct) → ready_for_confirmation → (confirm) → registered
+needs_review | … → (review: accept/correct) → ready_for_confirmation → (confirm) → registered → (resolve) → resolved
 любое рабочее → (review: reject) → rejected
 ```
 
 Переход `analyzing → registered` запрещён, а `registered` достижим **только** из `ready_for_confirmation`.
 Таблица переходов: `app/services/statuses.py`.
+
+## Telegram-бот для граждан
+
+Гражданин пишет обращение боту → backend создаёт обращение (канал `telegram`) и запускает агента →
+бот отвечает номером. `/status` — статусы своих обращений.
+
+Сообщения гражданину бот отправляет **только по действию сотрудника** в интерфейсе:
+
+| Действие сотрудника | Что получит гражданин |
+|---|---|
+| Запросить уточнение → подтвердить отправку | Вопросы с кнопкой «Ответить»; ответ уходит в backend и запускает повторный анализ |
+| Подтвердить регистрацию | Регистрационный номер, ведомство и контрольный срок |
+| «🏁 Отметить выполненным» | Уведомление о выполнении (+ комментарий) |
+| Отклонить | Нейтральное сообщение (внутренний комментарий не уходит) |
+
+Сообщения лежат в таблице `notifications` (outbox), бот забирает их через API — при перезапуске
+бота ничего не теряется. Хранится только `chat_id`, без имени и телефона. Ответ гражданина
+хранится отдельно (`citizen_replies`), исходный текст обращения не меняется.
+
+Запуск: токен от @BotFather — в `.env` целиком, вместе с двоеточием:
+
+```
+TELEGRAM_BOT_TOKEN=123456789:AAH...
+```
+
+затем `docker compose up -d` (сервис `bot`). Без токена сервис спит и ничего не делает.
+Локально: `python -m app.bot` (backend — `BOT_BACKEND_URL`). Если `api.telegram.org`
+недоступен, можно указать свой Bot API сервер/прокси в `TELEGRAM_API_URL`.
 
 ## Гарантии безопасности
 
@@ -103,6 +136,7 @@ app/
   agent/          # state.py, tools_registry.py, tools.py, base.py (протокол Agent), rule_based_agent.py
   ai/             # schemas.py (общий контракт), extraction.py/llm_service.py/prompts.py/
                   # heuristics.py/policy.py — анализ Участника 1, rule_based.py — заглушка
+  bot/            # Telegram-бот: telegram.py (Bot API), backend.py (клиент API), service.py (диалог, outbox)
   ui/             # Streamlit-интерфейс сотрудника: app.py, store.py, models.py, mock_data.py
   config.py       # совместимый алиас на app.core.config (один Settings на весь проект)
   guardrails/     # validators.py — проверка маршрута
@@ -115,7 +149,7 @@ tests/            # pytest: API, агентный цикл, решения, БД
 
 PostgreSQL (в Docker) или SQLite (локально и в тестах). Таблицы из п. 9.1 ТЗ: `requests`, `request_analysis`,
 `departments`, `routing_rules`, `request_links`, `deadlines`, `reviews`, `agent_runs`, `agent_trace`,
-`action_drafts`. Внешние ключи, CHECK-ограничения на статусы и значения, индексы по `received_at`, `status`,
+`action_drafts`, а также `citizen_replies` и `notifications` (бот). Внешние ключи, CHECK-ограничения на статусы и значения, индексы по `received_at`, `status`,
 `department_id`, `topic`, `priority`.
 
 * миграции: `alembic upgrade head` / `alembic downgrade base`
@@ -127,7 +161,7 @@ PostgreSQL (в Docker) или SQLite (локально и в тестах). Та
 
 ## Тесты и CI
 
-`pytest -q`: 157 тестов (backend, анализ Участника 1, интеграция LLM ↔ backend ↔ UI, UI-смоук), включая неизвестный ID,
+`pytest -q`: 177 тестов (backend, анализ Участника 1, интеграция LLM ↔ backend ↔ UI, Telegram-бот, UI-смоук), включая неизвестный ID,
 некорректный ввод, недоступность LLM, падение агента, зацикливание, повторное подтверждение
 и сохранность данных после перезапуска. Отдельный тест сверяет миграции с моделями (`alembic check`).
 

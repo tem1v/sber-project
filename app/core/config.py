@@ -74,9 +74,17 @@ class Settings(BaseSettings):
     api_base_url: str = "http://localhost:8000"
     demo_user: str = "demo-user"
 
+    # ── Telegram-бот для граждан ────────────────────────────
+    telegram_bot_token: SecretStr | None = None
+    # Можно указать свой Bot API сервер/прокси, если api.telegram.org недоступен.
+    telegram_api_url: str = "https://api.telegram.org"
+    bot_backend_url: str = "http://localhost:8000"
+    bot_notify_interval_s: float = 3.0
+
     @field_validator(
         "gigachat_auth_key",
         "openai_api_key",
+        "telegram_bot_token",
         "gigachat_ca_bundle",
         mode="before",
     )

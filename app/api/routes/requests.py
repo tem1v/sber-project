@@ -8,6 +8,8 @@ from app.agent.base import Agent
 from app.api.deps import get_agent, get_settings_dep
 from app.api.schemas import (
     AgentRunOut,
+    CitizenReplyIn,
+    CitizenReplyOut,
     AnalyzeResponse,
     ConfirmIn,
     ConfirmResponse,
@@ -18,6 +20,8 @@ from app.api.schemas import (
     RequestDetail,
     RequestList,
     RequestOut,
+    ResolveIn,
+    ResolveResponse,
     ReviewIn,
     ReviewResponse,
     TraceOut,
@@ -25,7 +29,7 @@ from app.api.schemas import (
 from app.core.config import Settings
 from app.core.enums import RequestStatus, UrgencyLevel
 from app.db.session import get_db
-from app.services import analysis, requests as svc, review
+from app.services import analysis, notifications, requests as svc, review
 
 router = APIRouter(prefix="/requests", tags=["requests"])
 
@@ -50,13 +54,14 @@ def list_requests(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     q: Annotated[str | None, Query(max_length=200, description="Поиск по тексту/сути/адресу")] = None,
+    citizen_chat_id: Annotated[str | None, Query(max_length=64, description="Обращения гражданина (для бота)")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> RequestList:
     items, total = svc.list_requests(
         db, statuses=status, topic=topic, department_id=department_id,
         priority=priority.value if priority else None, date_from=date_from, date_to=date_to,
-        q=q, limit=limit, offset=offset,
+        q=q, citizen_chat_id=citizen_chat_id, limit=limit, offset=offset,
     )
     return RequestList(items=items, total=total, limit=limit, offset=offset)
 
@@ -97,6 +102,20 @@ def confirm_registration(request_id: RequestId, db: DB, body: ConfirmIn | None =
 def confirm_clarification(request_id: RequestId, db: DB, body: ConfirmIn | None = None) -> ConfirmResponse:
     """Подтвердить отправку подготовленного уточняющего вопроса (в демо — без реальной отправки)."""
     return review.confirm_clarification(db, request_id, (body or ConfirmIn()).confirmed_by)
+
+
+@router.post("/{request_id}/resolve", response_model=ResolveResponse, responses=ERRORS)
+def resolve(request_id: RequestId, db: DB, body: ResolveIn | None = None) -> ResolveResponse:
+    """Отметить зарегистрированное обращение выполненным (гражданин получит уведомление). Идемпотентно."""
+    body = body or ResolveIn()
+    return review.resolve_request(db, request_id, body.resolved_by, body.comment)
+
+
+@router.post("/{request_id}/citizen-reply", status_code=201, response_model=CitizenReplyOut, responses=ERRORS)
+def citizen_reply(request_id: RequestId, body: CitizenReplyIn, db: DB) -> CitizenReplyOut:
+    """Ответ гражданина на уточнение (из бота). Исходный текст не меняется; затем — POST /analyze."""
+    req = svc.get_request(db, request_id)
+    return CitizenReplyOut.model_validate(notifications.add_citizen_reply(db, req, body.citizen_chat_id, body.text))
 
 
 @router.get("/{request_id}/trace", response_model=TraceOut, responses=ERRORS)

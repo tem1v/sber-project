@@ -17,6 +17,7 @@ from app.core.enums import DraftStatus, LinkStatus, LinkType, RequestStatus, Run
 from app.core.errors import ApiError, ServiceUnavailableError
 from app.core.taxonomy import ensure_aware, utcnow
 from app.db.models import ActionDraft, AgentRun, Deadline, Request, RequestAnalysis, RequestLink
+from app.services import notifications
 from app.services.requests import get_request
 from app.services.statuses import ensure_transition
 
@@ -135,7 +136,7 @@ def run_analysis(db: Session, request_id: int, agent: Agent, settings: Settings)
     state = AgentState(
         request_id=req.id,
         run_id=run.id,
-        text=req.raw_text,
+        text=notifications.analysis_text(req),
         channel=req.source_channel,
         received_at=ensure_aware(req.received_at),
     )

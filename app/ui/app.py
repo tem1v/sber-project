@@ -147,7 +147,7 @@ def page_queue(store) -> None:
     metrics[1].metric("На проверке", sum(item.status == "needs_review" for item in records))
     metrics[2].metric("Срочные", sum(item.status == "urgent_escalation" for item in records))
     metrics[3].metric("Нужно уточнение", sum(item.status == "needs_clarification" for item in records))
-    metrics[4].metric("Зарегистрировано", sum(item.status == "registered" for item in records))
+    metrics[4].metric("Зарегистрировано", sum(item.status in {"registered", "resolved"} for item in records))
 
     with st.expander("➕ Добавить обращение", expanded=False):
         with st.form("new_request_form"):
@@ -254,7 +254,7 @@ def page_card(store) -> None:
     if top[1].button("← К очереди", use_container_width=True):
         st.session_state.page = "Очередь обращений"
         st.rerun()
-    can_reanalyze = record.status not in {"registered", "analyzing"}
+    can_reanalyze = record.status not in {"registered", "resolved", "rejected", "analyzing"}
     if top[2].button("↻ Анализ", use_container_width=True, disabled=not can_reanalyze):
         try:
             analyze_with_spinner(store, record.id)
@@ -271,6 +271,9 @@ def page_card(store) -> None:
         st.caption(record.status_reason)
     if record.registration_no:
         st.success(f"Обращение зарегистрировано. Регистрационный номер: {record.registration_no}")
+    _render_resolution(store, record)
+    if record.notifications:
+        st.caption("📨 Сообщения гражданину: " + "; ".join(record.notifications))
 
     if record.status == "failed":
         st.error("Анализ не выполнен. Обращение не потеряно: текст сохранён, можно повторить анализ.")
@@ -293,6 +296,8 @@ def page_card(store) -> None:
             key=f"raw-{record.id}",
             label_visibility="collapsed",
         )
+        for reply in record.citizen_replies:
+            st.info(f"💬 **Ответ гражданина на уточнение:** {reply}")
         if record.analysis:
             st.markdown("#### Что извлечено")
             st.dataframe(
@@ -331,7 +336,7 @@ def page_card(store) -> None:
             st.info("Результат анализа появится здесь после запуска.")
 
     st.divider()
-    if record.analysis and record.status not in {"registered", "rejected"}:
+    if record.analysis and record.status not in {"registered", "resolved", "rejected"}:
         _render_review_form(store, record)
     if record.draft:
         _render_draft(store, record)
@@ -495,6 +500,28 @@ def _render_similar(store, record: RequestRecord) -> None:
                 st.success("🔗 Связь подтверждена. Автоматического объединения нет.")
             else:
                 st.caption("🚫 Связь отклонена сотрудником.")
+
+
+def _render_resolution(store, record: RequestRecord) -> None:
+    """Отметка «выполнено» для зарегистрированного обращения (гражданин получит уведомление)."""
+    if record.status == "resolved":
+        when = fmt_dt(record.resolved_at) if record.resolved_at else ""
+        st.success(f"🏁 Работы выполнены {when}".strip())
+        if record.resolution_comment:
+            st.caption(f"Комментарий: {record.resolution_comment}")
+        return
+    if record.status != "registered":
+        return
+    with st.form(f"resolve-form-{record.id}"):
+        st.markdown("**Работы по обращению выполнены?**")
+        comment = st.text_input("Комментарий для гражданина (необязательно)", key=f"resolve-comment-{record.id}")
+        if st.form_submit_button("🏁 Отметить выполненным", type="primary"):
+            try:
+                store.resolve(record.id, user=get_settings().demo_user, comment=comment.strip() or None)
+            except StoreError as exc:
+                st.error(str(exc))
+                return
+            st.rerun()
 
 
 def _render_review_form(store, record: RequestRecord) -> None:

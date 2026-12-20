@@ -11,6 +11,8 @@ from app.core.enums import (
     DraftStatus,
     LinkStatus,
     LinkType,
+    NotificationKind,
+    NotificationStatus,
     RequestStatus,
     ReviewDecision,
     RunStatus,
@@ -39,6 +41,9 @@ class RequestCreate(BaseModel):
     source_channel: Channel = Channel.WEB
     received_at: datetime | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    citizen_chat_id: str | None = Field(
+        None, max_length=64, pattern=r"^-?\d+$", description="ID чата гражданина в мессенджере (для обратной связи)"
+    )
 
     @field_validator("raw_text")
     @classmethod
@@ -67,6 +72,10 @@ class RequestListItem(ORM):
 class RequestOut(RequestListItem):
     raw_text: str
     metadata: dict[str, Any] = Field(default_factory=dict, validation_alias="metadata_json")
+    citizen_chat_id: str | None = None
+    resolved_at: datetime | None = None
+    resolved_by: str | None = None
+    resolution_comment: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -150,6 +159,8 @@ class RequestDetail(BaseModel):
     deadline: DeadlineOut | None
     drafts: list[DraftOut]
     reviews: list[ReviewOut]
+    citizen_replies: list["CitizenReplyOut"] = []
+    notifications: list["NotificationOut"] = []
     allowed_actions: list[str]
 
 
@@ -257,8 +268,67 @@ class AnalyticsOut(BaseModel):
     by_priority: dict[str, int]
     urgent: int
     duplicate_candidates: int
-    registered: int
+    registered: int  # включая выполненные (resolved)
+    resolved: int = 0
     reviews_total: int
     correction_rate: float | None
     failed_runs: int
     technical_error_rate: float | None
+
+
+# --- обратная связь с гражданином (бот) ----------------------------------------
+
+
+class CitizenReplyIn(BaseModel):
+    citizen_chat_id: str = Field(min_length=1, max_length=64, pattern=r"^-?\d+$")
+    text: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Ответ не может быть пустым")
+        return v
+
+
+class CitizenReplyOut(ORM):
+    id: int
+    request_id: int
+    text: str
+    created_at: datetime
+
+
+class NotificationOut(ORM):
+    id: int
+    request_id: int
+    channel: Channel
+    recipient: str
+    kind: NotificationKind
+    text: str
+    payload: dict[str, Any] = Field(default_factory=dict, validation_alias="payload_json")
+    status: NotificationStatus
+    attempts: int
+    last_error: str | None
+    created_at: datetime
+    sent_at: datetime | None
+
+
+class NotificationFailIn(BaseModel):
+    error: str = Field(min_length=1, max_length=1000)
+
+
+class ResolveIn(BaseModel):
+    resolved_by: str = ReviewerId
+    comment: str | None = Field(None, max_length=2000, description="Комментарий для гражданина")
+
+
+class ResolveResponse(BaseModel):
+    request_id: int
+    status: RequestStatus
+    resolved_at: datetime | None
+    resolved_by: str | None
+    already_resolved: bool
+
+
+RequestDetail.model_rebuild()

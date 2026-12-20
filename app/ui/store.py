@@ -308,6 +308,19 @@ class MockStore:
 
         return record
 
+    def resolve(self, request_id: str, *, user: str | None = None, comment: str | None = None) -> RequestRecord:
+        """Отметить зарегистрированное обращение выполненным (идемпотентно)."""
+        record = self.get(request_id)
+        if record.status == "resolved":
+            return record
+        if record.status != "registered":
+            raise StoreError("Выполненным можно отметить только зарегистрированное обращение.")
+        record.status = "resolved"
+        record.resolved_at = _now()
+        record.resolution_comment = comment
+        record.status_reason = "Работы выполнены, отмечено сотрудником."
+        return record
+
     def confirm_draft(self, request_id: str, *, user: str | None = None) -> RequestRecord:
         """Подтвердить черновик. Идемпотентно: повтор не создаёт вторую регистрацию."""
         record = self.get(request_id)
@@ -641,8 +654,16 @@ _CHANNEL_FROM_API = {
     "social": "соцсети",
     "phone": "телефон",
     "visit": "личный приём",
+    "telegram": "Telegram",
     "other": "другое",
 }
+_NOTIFICATION_LABELS = {
+    "clarification": "Уточняющий вопрос",
+    "registered": "Уведомление о регистрации",
+    "resolved": "Уведомление о выполнении",
+    "rejected": "Уведомление об отклонении",
+}
+_NOTIFICATION_STATUS = {"pending": "ожидает отправки", "sent": "доставлено", "failed": "не доставлено"}
 _DECISION_FROM_API = {"request_clarification": "clarify"}
 _DRAFT_STATUS_FROM_API = {"pending": "prepared", "confirmed": "confirmed", "cancelled": "rejected"}
 
@@ -817,6 +838,14 @@ class ApiDataSource:
             draft=draft,
             registration_no=req.get("registration_number"),
             trace=self._trace(req["id"]),
+            citizen_replies=[r["text"] for r in detail.get("citizen_replies") or []],
+            notifications=[
+                f"{_NOTIFICATION_LABELS.get(n['kind'], n['kind'])}: "
+                f"{_NOTIFICATION_STATUS.get(n['status'], n['status'])}"
+                for n in detail.get("notifications") or []
+            ],
+            resolved_at=req.get("resolved_at"),
+            resolution_comment=req.get("resolution_comment"),
         )
 
     def _trace(self, request_id: int | str) -> list[TraceStep]:
@@ -927,6 +956,14 @@ class ApiDataSource:
             "POST",
             f"/api/v1/requests/{request_id}/{path}",
             json={"confirmed_by": user or self._reviewer},
+        )
+        return self.get(request_id)
+
+    def resolve(self, request_id: str, *, user: str | None = None, comment: str | None = None) -> RequestRecord:
+        self._request(
+            "POST",
+            f"/api/v1/requests/{request_id}/resolve",
+            json={"resolved_by": user or self._reviewer, "comment": comment or None},
         )
         return self.get(request_id)
 

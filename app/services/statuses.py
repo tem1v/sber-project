@@ -14,7 +14,8 @@ TRANSITIONS: dict[S, frozenset[S]] = {
     S.DUPLICATE_CANDIDATE: frozenset({S.ANALYZING, S.NEEDS_REVIEW, *_REVIEW_TARGETS}),
     S.READY_FOR_CONFIRMATION: frozenset({S.REGISTERED, *_REVIEW_TARGETS}),
     S.FAILED: frozenset({S.ANALYZING, S.REJECTED}),
-    S.REGISTERED: frozenset(),
+    S.REGISTERED: frozenset({S.RESOLVED}),
+    S.RESOLVED: frozenset(),
     S.REJECTED: frozenset(),
 }
 

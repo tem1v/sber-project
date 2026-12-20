@@ -12,6 +12,7 @@ class RequestStatus(StrEnum):
     DUPLICATE_CANDIDATE = "duplicate_candidate"
     READY_FOR_CONFIRMATION = "ready_for_confirmation"
     REGISTERED = "registered"
+    RESOLVED = "resolved"  # работы выполнены, гражданин уведомлён
     REJECTED = "rejected"
     FAILED = "failed"
 
@@ -22,6 +23,7 @@ class Channel(StrEnum):
     PHONE = "phone"
     SOCIAL = "social"
     VISIT = "visit"
+    TELEGRAM = "telegram"
     OTHER = "other"
 
 
@@ -69,6 +71,19 @@ class LinkStatus(StrEnum):
     CANDIDATE = "candidate"
     CONFIRMED = "confirmed"
     REJECTED = "rejected"
+
+
+class NotificationKind(StrEnum):
+    CLARIFICATION = "clarification"
+    REGISTERED = "registered"
+    RESOLVED = "resolved"
+    REJECTED = "rejected"
+
+
+class NotificationStatus(StrEnum):
+    PENDING = "pending"
+    SENT = "sent"
+    FAILED = "failed"
 
 
 def sql_in(column: str, enum_cls: type[StrEnum]) -> str:

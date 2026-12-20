@@ -3,7 +3,7 @@ import logging
 from fastapi import FastAPI
 
 from app.api.errors import register_error_handlers
-from app.api.routes import reference, requests
+from app.api.routes import notifications, reference, requests
 from app.core.config import get_settings
 
 __version__ = "0.1.0"
@@ -24,6 +24,7 @@ def create_app() -> FastAPI:
     app.include_router(reference.health_router)
     app.include_router(requests.router, prefix="/api/v1")
     app.include_router(reference.router, prefix="/api/v1")
+    app.include_router(notifications.router, prefix="/api/v1")
     return app
 
 

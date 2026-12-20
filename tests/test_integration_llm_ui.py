@@ -160,3 +160,34 @@ def test_ui_analytics_shape(api_store, llm_mode):
     assert len(stats["urgent"]) == 1
     assert isinstance(stats["correction_rate"], float)
     assert 0 <= stats["avg_confidence"] <= 1
+
+
+def test_ui_resolve_and_citizen_feedback(api_store, client):
+    from app.ui.store import StoreError
+
+    created = client.post(
+        "/api/v1/requests",
+        json={"raw_text": GARBAGE, "source_channel": "telegram", "citizen_chat_id": "321"},
+    ).json()
+    rid = str(created["id"])
+    record = api_store.analyze(rid)
+    assert record.channel == "Telegram"
+    with pytest.raises(StoreError):
+        api_store.resolve(rid)  # ещё не зарегистрировано
+    api_store.submit_review(rid, "accept")
+    api_store.confirm_draft(rid)
+    record = api_store.resolve(rid, comment="Мусор вывезен")
+    assert record.status == "resolved" and record.resolution_comment == "Мусор вывезен"
+    assert any("выполнении" in n for n in record.notifications)
+
+
+def test_mock_store_resolve():
+    from app.ui.store import MockStore, StoreError
+
+    store = MockStore()
+    record = next(r for r in store.list() if r.status != "registered")
+    with pytest.raises(StoreError):
+        store.resolve(record.id)
+    registered = [r for r in store.list() if r.status == "registered"]
+    if registered:
+        assert store.resolve(registered[0].id).status == "resolved"

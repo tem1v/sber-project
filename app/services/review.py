@@ -9,11 +9,12 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.schemas import ConfirmResponse, DraftOut, ReviewIn, ReviewOut, ReviewResponse
+from app.api.schemas import ConfirmResponse, DraftOut, ResolveResponse, ReviewIn, ReviewOut, ReviewResponse
 from app.core.enums import ActionType, DraftStatus, RequestStatus, ReviewDecision
 from app.core.errors import ConflictError, UnprocessableError
 from app.core.taxonomy import utcnow
 from app.db.models import ActionDraft, Department, Request, Review
+from app.services import notifications
 from app.services.requests import get_request
 from app.services.statuses import REVIEWABLE, ensure_transition
 
@@ -127,6 +128,7 @@ def submit_review(db: Session, request_id: int, body: ReviewIn) -> ReviewRespons
         target = RequestStatus.REJECTED
         ensure_transition(req.status, target)
         _cancel_pending(req, ActionType.REGISTRATION, ActionType.CLARIFICATION)
+        notifications.on_rejected(db, req)
 
     review = Review(
         request_id=req.id,
@@ -182,6 +184,7 @@ def confirm_registration(db: Session, request_id: int, confirmed_by: str) -> Con
     draft.confirmed_at = utcnow()
     req.registration_number = f"CF-{utcnow():%Y}-{req.id:06d}"
     req.status = RequestStatus.REGISTERED.value
+    notifications.on_registered(db, req)
     db.commit()
     return ConfirmResponse(
         request_id=req.id, status=RequestStatus.REGISTERED, draft=DraftOut.model_validate(draft),
@@ -204,12 +207,40 @@ def confirm_clarification(db: Session, request_id: int, confirmed_by: str) -> Co
             code="DRAFT_NOT_READY",
             details={"status": req.status},
         )
-    # Демо: реальной отправки нет — фиксируем подтверждённое действие.
+    # Отправка — через outbox: бот доставит вопросы, если обращение пришло из мессенджера.
     draft.status = DraftStatus.CONFIRMED.value
     draft.confirmed_by = confirmed_by
     draft.confirmed_at = utcnow()
+    notifications.on_clarification(db, req, list(draft.payload_json.get("questions") or []))
     db.commit()
     return ConfirmResponse(
         request_id=req.id, status=RequestStatus(req.status), draft=DraftOut.model_validate(draft),
         already_confirmed=False,
+    )
+
+
+def resolve_request(db: Session, request_id: int, resolved_by: str, comment: str | None) -> ResolveResponse:
+    """Отметить зарегистрированное обращение выполненным. Повторный вызов идемпотентен."""
+    req = get_request(db, request_id, for_update=True)
+    if req.status == RequestStatus.RESOLVED:
+        return ResolveResponse(
+            request_id=req.id, status=RequestStatus.RESOLVED, resolved_at=req.resolved_at,
+            resolved_by=req.resolved_by, already_resolved=True,
+        )
+    if req.status != RequestStatus.REGISTERED:
+        raise ConflictError(
+            "Выполненным можно отметить только зарегистрированное обращение",
+            code="NOT_REGISTERED",
+            details={"status": req.status},
+        )
+    ensure_transition(req.status, RequestStatus.RESOLVED)
+    req.status = RequestStatus.RESOLVED.value
+    req.resolved_at = utcnow()
+    req.resolved_by = resolved_by
+    req.resolution_comment = comment
+    notifications.on_resolved(db, req)
+    db.commit()
+    return ResolveResponse(
+        request_id=req.id, status=RequestStatus.RESOLVED, resolved_at=req.resolved_at,
+        resolved_by=req.resolved_by, already_resolved=False,
     )
