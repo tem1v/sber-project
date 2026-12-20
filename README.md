@@ -67,6 +67,9 @@ curl localhost:8000/api/v1/requests/1/trace
 | PATCH | `/requests/{id}/links/{link_id}` | Подтвердить или отклонить связь-дубликат (обращения не объединяются) |
 | POST | `/requests/{id}/resolve` | Отметить зарегистрированное обращение выполненным (идемпотентно) |
 | POST | `/requests/{id}/citizen-reply` | Ответ гражданина на уточнение (из бота); затем повторный `analyze` |
+| GET / POST | `/requests/{id}/messages` | Чат с гражданином: переписка / сообщение сотрудника (доставит бот) |
+| POST | `/requests/{id}/messages/citizen` | Сообщение гражданина в чате (из бота) |
+| GET | `/analytics/agent` | Живые метрики агента: Task success, Tool calling, Latency p50/p95, токены, стоимость |
 | GET | `/notifications/pending` | Сообщения гражданам, ожидающие доставки (outbox для бота) |
 | POST | `/notifications/{id}/sent`, `/failed` | Результат доставки (после 5 неудачных попыток — `failed`) |
 | GET | `/requests/{id}/trace` | Запуски агента и шаги: инструмент, аргументы, результат, время, ошибки |
@@ -102,6 +105,13 @@ needs_review | … → (review: accept/correct) → ready_for_confirmation → (
 | Подтвердить регистрацию | Регистрационный номер, ведомство и контрольный срок |
 | «🏁 Отметить выполненным» | Уведомление о выполнении (+ комментарий) |
 | Отклонить | Нейтральное сообщение (внутренний комментарий не уходит) |
+
+**Чат с гражданином.** В карточке обращения из Telegram есть окно «💬 Чат с гражданином»: вся
+переписка (сообщения, уточняющие вопросы, ответы, уведомления о статусе) обновляется сама каждые
+5 секунд. Сообщение сотрудника уходит в Telegram с кнопкой «💬 Ответить в чат»; после нажатия всё,
+что пишет гражданин, попадает в этот чат, пока он не выйдет командой `/cancel` (или можно ответить
+на сообщение через «Ответить» в Telegram). Сообщения гражданина учитываются при повторном анализе.
+API: `GET/POST /requests/{id}/messages`, от бота — `POST /requests/{id}/messages/citizen`.
 
 Сообщения лежат в таблице `notifications` (outbox), бот забирает их через API — при перезапуске
 бота ничего не теряется. Хранится только `chat_id`, без имени и телефона. Ответ гражданина
@@ -149,7 +159,7 @@ tests/            # pytest: API, агентный цикл, решения, БД
 
 PostgreSQL (в Docker) или SQLite (локально и в тестах). Таблицы из п. 9.1 ТЗ: `requests`, `request_analysis`,
 `departments`, `routing_rules`, `request_links`, `deadlines`, `reviews`, `agent_runs`, `agent_trace`,
-`action_drafts`, а также `citizen_replies` и `notifications` (бот). Внешние ключи, CHECK-ограничения на статусы и значения, индексы по `received_at`, `status`,
+`action_drafts`, а также `citizen_replies`, `notifications` и `request_messages` (бот и чат). Внешние ключи, CHECK-ограничения на статусы и значения, индексы по `received_at`, `status`,
 `department_id`, `topic`, `priority`.
 
 * миграции: `alembic upgrade head` / `alembic downgrade base`
@@ -161,12 +171,48 @@ PostgreSQL (в Docker) или SQLite (локально и в тестах). Та
 
 ## Тесты и CI
 
-`pytest -q`: 177 тестов (backend, анализ Участника 1, интеграция LLM ↔ backend ↔ UI, Telegram-бот, UI-смоук), включая неизвестный ID,
+`pytest -q`: 213 тестов (backend, LLM-агент, анализ Участника 1, интеграция LLM ↔ backend ↔ UI, Telegram-бот, оценка, UI-смоук), включая неизвестный ID,
 некорректный ввод, недоступность LLM, падение агента, зацикливание, повторное подтверждение
 и сохранность данных после перезапуска. Отдельный тест сверяет миграции с моделями (`alembic check`).
 
 GitHub Actions (`.github/workflows/ci.yml`) запускает тесты на SQLite и на PostgreSQL, гоняет миграции
 вверх и вниз и делает смоук-тест `docker compose`.
+
+## Агент на LLM
+
+`AGENT_MODE=llm`: на каждом шаге модель получает состояние и список инструментов (function calling),
+**сама выбирает** следующий инструмент, получает его результат и решает дальше. Фиксированной
+цепочки нет: например, если ведомство по первой теме не нашлось, модель сама пробует другую тему.
+
+* инструменты (`app/agent/tools.py`): `analyze_text`, `search_similar`, `find_department`,
+  `validate_route`, `calculate_deadline`, `finish`; лишние/выдуманные аргументы — ошибка, она
+  возвращается модели; `finish` невозможен без анализа и проверки маршрута;
+* провайдеры: OpenAI-совместимый API с `tools` (в т.ч. GigaChat через cloud.ru), нативный GigaChat
+  (`functions`); если провайдер не умеет function calling — протокол «JSON в тексте»;
+* защиты: `AGENT_MAX_STEPS` и `AGENT_TIMEOUT_S` (при срабатывании — ручная проверка, а не падение),
+  напоминание модели, если она ответила текстом без инструмента, повторная проверка маршрута
+  backend после агента, 503 `LLM_UNAVAILABLE` при недоступности модели;
+* трассировка: каждый шаг — инструмент, аргументы, результат, пояснение модели (`reason`),
+  время, токены (input/output/cached) агента и анализа текста.
+
+## Оценка качества
+
+```bash
+python -m app.evaluation --agent rule_based --extractor rule_based   # базовая линия, без LLM, ~1 с
+python -m app.evaluation --agent llm --extractor llm                  # весь набор через LLM из .env
+python -m app.evaluation --agent llm --extractor llm --per-category 2 # дешевле: по 2 кейса на категорию
+python -m app.evaluation --cases case-01,case-18 --repeat 3           # латентность на повторах
+python -m app.evaluation --price-input 200 --price-output 200         # + стоимость (за 1M токенов)
+```
+
+Набор — 40 обращений с эталонами (`data/test_cases.json`): обычные, срочные, повторные,
+многотемные, неполные, некорректные, массовые. Каждый прогон идёт через настоящий API на чистой БД.
+Отчёты — `evaluation/reports/*.md|json`, итоговый разбор — [`evaluation/evaluation_report.md`](evaluation/evaluation_report.md).
+
+Метрики: **Task success** (без техошибки + верное ведомство + верная срочность), **Tool calling**
+(доля вызовов без ошибки + соблюдение протокола), **Latency p50/p95**, токены input/output/cached,
+стоимость успешной задачи, argument accuracy (аргументы валидны и взяты из результатов инструментов),
+а также метрики ТЗ: accuracy ведомства, recall срочных, precision/recall дублей, доля техошибок.
 
 ## Как подключить LLM и агента (участникам 1 и 2)
 
@@ -182,8 +228,6 @@ GitHub Actions (`.github/workflows/ci.yml`) запускает тесты на S
   `UI_DATA_SOURCE=api` (в Docker по умолчанию) подключает backend через `API_BASE_URL`:
   `ApiDataSource` в `app/ui/store.py` переводит карточку API в модели интерфейса и подгружает
   справочник ведомств из backend. При недоступности backend — предупреждение и демо-данные.
-* **Участник 2:** `app/agent/agent.py` с классом `LLMAgent` по протоколу `app/agent/base.py`.
-  Описание инструментов для function calling: `tools.specs()`, вызов: `tools.call(name, args, decision=..., token_usage=...)`.
-  Трассировка, лимиты и запись в `state` уже сделаны. Недоступность модели сообщается через
-  `raise AgentUnavailableError(...)`, тогда API вернёт 503 `LLM_UNAVAILABLE`. Затем `AGENT_MODE=llm`.
+* **Агент на LLM (реализовано):** `app/agent/agent.py` (`LLMAgent`), клиент модели — `app/agent/llm.py`.
+  Включается `AGENT_MODE=llm` (без ключа LLM — автоматически `rule_based` с предупреждением в логе).
 * **Участник 3:** guardrails расширяются в `app/guardrails/validators.py` с сохранением контракта `ValidationResult`.

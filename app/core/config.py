@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     agent_mode: str = "rule_based"
     extractor: str = "rule_based"
     agent_max_steps: int = 12
-    agent_timeout_s: float = 60.0
+    agent_timeout_s: float = 180.0  # анализ большой моделью + несколько шагов агента
 
     # Пороги guardrails / поиска дублей.
     confidence_threshold: float = 0.6

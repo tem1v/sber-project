@@ -33,6 +33,7 @@ from app.core.enums import (
     DraftStatus,
     LinkStatus,
     LinkType,
+    MessageDirection,
     NotificationKind,
     NotificationStatus,
     RequestStatus,
@@ -137,6 +138,9 @@ class Request(Base):
     )
     notifications: Mapped[list["Notification"]] = relationship(
         order_by="Notification.id", cascade="all, delete-orphan"
+    )
+    messages: Mapped[list["RequestMessage"]] = relationship(
+        order_by="RequestMessage.id", cascade="all, delete-orphan"
     )
 
 
@@ -319,3 +323,23 @@ class Notification(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RequestMessage(Base):
+    """Чат сотрудника с гражданином по обращению. Исходящее сообщение доставляется через outbox."""
+
+    __tablename__ = "request_messages"
+    __table_args__ = (
+        CheckConstraint(sql_in("direction", MessageDirection), name="direction_valid"),
+        CheckConstraint("length(text) > 0", name="text_not_empty"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("requests.id", ondelete="CASCADE"), index=True)
+    direction: Mapped[str] = mapped_column(String(16))
+    author: Mapped[str] = mapped_column(String(64))
+    text: Mapped[str] = mapped_column(Text)
+    notification_id: Mapped[int | None] = mapped_column(ForeignKey("notifications.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = _created_at()
+
+    notification: Mapped[Notification | None] = relationship()

@@ -46,6 +46,9 @@ services:
     environment:
       UI_DATA_SOURCE: api  # в Docker интерфейс всегда работает через backend
       API_BASE_URL: http://api:8000
+    volumes:
+      # Отчёты оценки (python -m app.evaluation) — страница «Метрики» читает их без пересборки.
+      - ./evaluation:/app/evaluation:ro
     command: ["streamlit", "run", "streamlit_app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", "--browser.gatherUsageStats=false"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health')"]

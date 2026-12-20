@@ -11,6 +11,7 @@ from app.core.enums import (
     DraftStatus,
     LinkStatus,
     LinkType,
+    MessageDirection,
     NotificationKind,
     NotificationStatus,
     RequestStatus,
@@ -329,6 +330,39 @@ class ResolveResponse(BaseModel):
     resolved_at: datetime | None
     resolved_by: str | None
     already_resolved: bool
+
+
+class ChatMessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    author: str = ReviewerId
+
+    @field_validator("text")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Сообщение не может быть пустым")
+        return v
+
+
+class CitizenMessageIn(CitizenReplyIn):
+    pass
+
+
+class ChatItemOut(BaseModel):
+    id: str
+    direction: MessageDirection
+    kind: Literal["chat", "clarification", "clarification_answer", "status"]
+    author: str
+    text: str
+    created_at: datetime
+    delivery: NotificationStatus | None = None
+
+
+class ChatOut(BaseModel):
+    request_id: int
+    can_send: bool
+    items: list[ChatItemOut]
 
 
 RequestDetail.model_rebuild()

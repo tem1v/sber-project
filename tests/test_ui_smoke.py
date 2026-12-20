@@ -40,3 +40,9 @@ def test_analytics_page_renders(app: AppTest) -> None:
     assert app.session_state["page"] == "Аналитика"
     labels = {metric.label for metric in app.metric}
     assert {"Обращений", "Средняя уверенность", "Срочные"} <= labels
+
+
+def test_metrics_page_renders(app: AppTest) -> None:
+    app.button(key="nav-Метрики").click().run()
+    assert not app.exception
+    assert app.session_state["page"] == "Метрики"

@@ -691,7 +691,7 @@ class ApiDataSource:
     def __init__(self, base_url: str, *, reviewer: str = "demo.operator") -> None:
         import httpx  # локальный импорт: mock-режиму httpx не нужен
 
-        self._client = httpx.Client(base_url=base_url.rstrip("/"), timeout=60.0)
+        self._client = httpx.Client(base_url=base_url.rstrip("/"), timeout=300.0)
         self._reviewer = reviewer
         self._departments: dict[str, dict] = {}
 
@@ -1010,6 +1010,23 @@ class ApiDataSource:
             "technical_errors": summary.get("failed_runs", 0),
             "correction_rate": summary.get("correction_rate") or 0.0,
         }
+
+    def chat(self, request_id: str) -> dict:
+        return self._request("GET", f"/api/v1/requests/{request_id}/messages")
+
+    def send_chat(self, request_id: str, text: str, *, author: str | None = None) -> dict:
+        return self._request(
+            "POST", f"/api/v1/requests/{request_id}/messages",
+            json={"text": text, "author": author or self._reviewer},
+        )
+
+    def agent_metrics(self, *, days: int = 30, agent_mode: str | None = None, prices: dict | None = None) -> dict:
+        params: dict[str, object] = {"days": days}
+        if agent_mode:
+            params["agent_mode"] = agent_mode
+        for key, value in (prices or {}).items():
+            params[f"price_{key}"] = value
+        return self._request("GET", "/api/v1/analytics/agent", params=params)
 
     def close(self) -> None:
         self._client.close()

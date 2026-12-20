@@ -1,5 +1,6 @@
-"""Интерфейс агента. Реализация с LLM (Участник 2) должна соответствовать протоколу Agent."""
+"""Интерфейс агента: LLMAgent (модель выбирает инструменты) и RuleBasedAgent (заглушка)."""
 
+import logging
 from typing import TYPE_CHECKING, Protocol
 
 from app.agent.state import AgentState
@@ -28,13 +29,22 @@ class Agent(Protocol):
         ...
 
 
-def build_agent(mode: str) -> Agent:
-    if mode == "rule_based":
-        from app.agent.rule_based_agent import RuleBasedAgent
+log = logging.getLogger(__name__)
 
+
+def build_agent(mode: str) -> Agent:
+    from app.agent.rule_based_agent import RuleBasedAgent
+
+    if mode == "rule_based":
         return RuleBasedAgent()
     if mode == "llm":
-        from app.agent.agent import LLMAgent  # type: ignore[import-not-found]  # модуль Участника 2
+        from app.agent.agent import LLMAgent
+        from app.core.config import get_settings
 
+        settings = get_settings()
+        if settings.resolved_provider() == "mock":
+            # Без ключа демо не должно падать: агент-заглушка, причина — в логе.
+            log.warning("AGENT_MODE=llm, но LLM не настроена (%s) — используется rule_based", settings.degradation_reason())
+            return RuleBasedAgent()
         return LLMAgent()
     raise ValueError(f"Неизвестный режим агента: {mode}")

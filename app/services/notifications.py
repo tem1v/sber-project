@@ -10,10 +10,10 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.enums import Channel, NotificationKind, NotificationStatus, RequestStatus
+from app.core.enums import Channel, MessageDirection, NotificationKind, NotificationStatus, RequestStatus
 from app.core.errors import ConflictError, NotFoundError
 from app.core.taxonomy import ensure_aware, utcnow
-from app.db.models import CitizenReply, Notification, Request
+from app.db.models import CitizenReply, Notification, Request, RequestMessage
 
 MAX_ATTEMPTS = 5
 # Каналы, по которым есть обратная связь с гражданином.
@@ -28,21 +28,28 @@ def _fmt_date(dt: datetime | None) -> str | None:
     return f"{ensure_aware(dt):%d.%m.%Y}" if dt else None
 
 
-def enqueue(db: Session, req: Request, kind: NotificationKind, text: str, payload: dict | None = None) -> None:
+def has_citizen_channel(req: Request) -> bool:
+    return bool(req.citizen_chat_id) and req.source_channel in NOTIFIABLE_CHANNELS
+
+
+def enqueue(
+    db: Session, req: Request, kind: NotificationKind, text: str, payload: dict | None = None
+) -> Notification | None:
     """Поставить сообщение в очередь, если у обращения есть канал обратной связи."""
-    if not req.citizen_chat_id or req.source_channel not in NOTIFIABLE_CHANNELS:
-        return
-    db.add(
-        Notification(
-            request_id=req.id,
-            channel=req.source_channel,
-            recipient=req.citizen_chat_id,
-            kind=kind.value,
-            text=text,
-            payload_json={"request_id": req.id} | (payload or {}),
-            status=NotificationStatus.PENDING.value,
-        )
+    if not has_citizen_channel(req):
+        return None
+    item = Notification(
+        request_id=req.id,
+        channel=req.source_channel,
+        recipient=req.citizen_chat_id,
+        kind=kind.value,
+        text=text,
+        payload_json={"request_id": req.id} | (payload or {}),
+        status=NotificationStatus.PENDING.value,
+        created_at=utcnow(),  # явно, с микросекундами — для порядка в чате (SQLite хранит секунды)
     )
+    db.add(item)
+    return item
 
 
 def on_clarification(db: Session, req: Request, questions: list[str]) -> None:
@@ -138,7 +145,7 @@ def add_citizen_reply(db: Session, req: Request, chat_id: str, text: str) -> Cit
             code="CLARIFICATION_NOT_REQUESTED",
             details={"status": req.status},
         )
-    reply = CitizenReply(request_id=req.id, text=text)
+    reply = CitizenReply(request_id=req.id, text=text, created_at=utcnow())
     db.add(reply)
     db.commit()
     db.refresh(reply)
@@ -146,8 +153,105 @@ def add_citizen_reply(db: Session, req: Request, chat_id: str, text: str) -> Cit
 
 
 def analysis_text(req: Request) -> str:
-    """Текст для агента: исходное обращение + ответы гражданина на уточнения."""
-    if not req.citizen_replies:
+    """Текст для агента: исходное обращение + ответы на уточнения + сообщения гражданина в чате."""
+    extra = [f"Уточнение гражданина: {r.text}" for r in req.citizen_replies]
+    extra += [
+        f"Сообщение гражданина в чате: {m.text}"
+        for m in req.messages
+        if m.direction == MessageDirection.FROM_CITIZEN
+    ]
+    if not extra:
         return req.raw_text
-    extra = "\n".join(f"Уточнение гражданина: {r.text}" for r in req.citizen_replies)
-    return f"{req.raw_text}\n\n{extra}"
+    return f"{req.raw_text}\n\n" + "\n".join(extra)
+
+
+# --- чат сотрудника с гражданином -------------------------------------------------
+
+
+def send_employee_message(db: Session, req: Request, author: str, text: str) -> RequestMessage:
+    """Сообщение сотрудника: сохраняется в чате и ставится в outbox (бот доставит в Telegram)."""
+    if not has_citizen_channel(req):
+        raise ConflictError(
+            "У обращения нет канала связи с гражданином (чат доступен для обращений из Telegram)",
+            code="NO_CITIZEN_CHANNEL",
+            details={"channel": req.source_channel},
+        )
+    notification = enqueue(
+        db, req, NotificationKind.MESSAGE,
+        f"💬 Сотрудник администрации по обращению №{req.id}:\n{text}",
+        {"author": author},
+    )
+    db.flush()
+    message = RequestMessage(
+        request_id=req.id,
+        direction=MessageDirection.TO_CITIZEN.value,
+        author=author,
+        text=text,
+        notification_id=notification.id if notification else None,
+        created_at=utcnow(),
+    )
+    db.add(message)
+    db.commit()
+    db.refresh(message)
+    return message
+
+
+def add_citizen_message(db: Session, req: Request, chat_id: str, text: str) -> RequestMessage:
+    if not req.citizen_chat_id or req.citizen_chat_id != chat_id:
+        raise NotFoundError(f"Обращение #{req.id} не найдено", details={"request_id": req.id})
+    message = RequestMessage(
+        request_id=req.id, direction=MessageDirection.FROM_CITIZEN.value, author="citizen", text=text,
+        created_at=utcnow(),
+    )
+    db.add(message)
+    db.commit()
+    db.refresh(message)
+    return message
+
+
+_KIND_FOR_TIMELINE = {
+    NotificationKind.CLARIFICATION: "clarification",
+    NotificationKind.REGISTERED: "status",
+    NotificationKind.RESOLVED: "status",
+    NotificationKind.REJECTED: "status",
+}
+
+
+def timeline(req: Request) -> list[dict]:
+    """Вся переписка с гражданином по обращению в хронологическом порядке."""
+    items: list[dict] = []
+    for m in req.messages:
+        n = m.notification
+        items.append({
+            "id": f"m{m.id}",
+            "direction": m.direction,
+            "kind": "chat",
+            "author": m.author,
+            "text": m.text,
+            "created_at": m.created_at,
+            "delivery": n.status if n else None,
+        })
+    for n in req.notifications:
+        if n.kind == NotificationKind.MESSAGE:
+            continue  # уже показано как сообщение чата
+        items.append({
+            "id": f"n{n.id}",
+            "direction": MessageDirection.TO_CITIZEN.value,
+            "kind": _KIND_FOR_TIMELINE.get(NotificationKind(n.kind), "status"),
+            "author": "system",
+            "text": n.text,
+            "created_at": n.created_at,
+            "delivery": n.status,
+        })
+    for r in req.citizen_replies:
+        items.append({
+            "id": f"r{r.id}",
+            "direction": MessageDirection.FROM_CITIZEN.value,
+            "kind": "clarification_answer",
+            "author": "citizen",
+            "text": r.text,
+            "created_at": r.created_at,
+            "delivery": None,
+        })
+    items.sort(key=lambda i: (ensure_aware(i["created_at"]), i["id"]))
+    return items

@@ -47,6 +47,7 @@ PAGES = [
     "Карточка обращения",
     "История и трассировка",
     "Аналитика",
+    "Метрики",
     "Демо NLP",
     "О системе",
 ]
@@ -340,6 +341,9 @@ def page_card(store) -> None:
         _render_review_form(store, record)
     if record.draft:
         _render_draft(store, record)
+    from app.ui.chat import render_chat
+
+    render_chat(store, record)
     st.divider()
     _render_trace(record)
 
@@ -1051,6 +1055,10 @@ def main() -> None:
         page_history(store)
     elif page == "Аналитика":
         page_analytics(store)
+    elif page == "Метрики":
+        from app.ui.metrics_page import page_metrics
+
+        page_metrics(store)
     elif page == "Демо NLP":
         page_demo_nlp(store)
     else:

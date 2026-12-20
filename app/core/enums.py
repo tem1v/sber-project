@@ -75,6 +75,7 @@ class LinkStatus(StrEnum):
 
 class NotificationKind(StrEnum):
     CLARIFICATION = "clarification"
+    MESSAGE = "message"  # сообщение сотрудника в чате
     REGISTERED = "registered"
     RESOLVED = "resolved"
     REJECTED = "rejected"
@@ -84,6 +85,11 @@ class NotificationStatus(StrEnum):
     PENDING = "pending"
     SENT = "sent"
     FAILED = "failed"
+
+
+class MessageDirection(StrEnum):
+    TO_CITIZEN = "to_citizen"
+    FROM_CITIZEN = "from_citizen"
 
 
 def sql_in(column: str, enum_cls: type[StrEnum]) -> str:

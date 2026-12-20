@@ -8,6 +8,10 @@ from app.agent.base import Agent
 from app.api.deps import get_agent, get_settings_dep
 from app.api.schemas import (
     AgentRunOut,
+    ChatItemOut,
+    ChatMessageIn,
+    ChatOut,
+    CitizenMessageIn,
     CitizenReplyIn,
     CitizenReplyOut,
     AnalyzeResponse,
@@ -123,6 +127,35 @@ def citizen_reply(request_id: RequestId, body: CitizenReplyIn, db: DB) -> Citize
     """Ответ гражданина на уточнение (из бота). Исходный текст не меняется; затем — POST /analyze."""
     req = svc.get_request(db, request_id)
     return CitizenReplyOut.model_validate(notifications.add_citizen_reply(db, req, body.citizen_chat_id, body.text))
+
+
+@router.get("/{request_id}/messages", response_model=ChatOut, responses=ERRORS)
+def chat(request_id: RequestId, db: DB) -> ChatOut:
+    """Переписка с гражданином: сообщения чата, уточняющие вопросы и ответы, уведомления о статусе."""
+    req = svc.get_request(db, request_id)
+    return ChatOut(
+        request_id=req.id,
+        can_send=notifications.has_citizen_channel(req),
+        items=[ChatItemOut.model_validate(i) for i in notifications.timeline(req)],
+    )
+
+
+@router.post("/{request_id}/messages", status_code=201, response_model=ChatItemOut, responses=ERRORS)
+def send_message(request_id: RequestId, body: ChatMessageIn, db: DB) -> ChatItemOut:
+    """Сообщение сотрудника гражданину (доставит бот). 409 NO_CITIZEN_CHANNEL, если связи нет."""
+    req = svc.get_request(db, request_id)
+    m = notifications.send_employee_message(db, req, body.author, body.text)
+    return ChatItemOut(id=f"m{m.id}", direction=m.direction, kind="chat", author=m.author, text=m.text,
+                       created_at=m.created_at, delivery=m.notification.status if m.notification else None)
+
+
+@router.post("/{request_id}/messages/citizen", status_code=201, response_model=ChatItemOut, responses=ERRORS)
+def citizen_message(request_id: RequestId, body: CitizenMessageIn, db: DB) -> ChatItemOut:
+    """Сообщение гражданина в чате (из бота). Учитывается при повторном анализе."""
+    req = svc.get_request(db, request_id)
+    m = notifications.add_citizen_message(db, req, body.citizen_chat_id, body.text)
+    return ChatItemOut(id=f"m{m.id}", direction=m.direction, kind="chat", author=m.author, text=m.text,
+                       created_at=m.created_at)
 
 
 @router.get("/{request_id}/trace", response_model=TraceOut, responses=ERRORS)

@@ -13,7 +13,7 @@ class BackendError(RuntimeError):
 
 
 class BackendClient:
-    def __init__(self, base_url: str, *, http: httpx.AsyncClient | None = None, timeout: float = 120.0) -> None:
+    def __init__(self, base_url: str, *, http: httpx.AsyncClient | None = None, timeout: float = 300.0) -> None:
         # Анализ через LLM может идти десятки секунд — таймаут с запасом.
         self._http = http or httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout)
 
@@ -50,6 +50,12 @@ class BackendClient:
     async def citizen_reply(self, request_id: int, chat_id: int | str, text: str) -> dict:
         return await self._request(
             "POST", f"/requests/{request_id}/citizen-reply",
+            json={"citizen_chat_id": str(chat_id), "text": text},
+        )
+
+    async def citizen_message(self, request_id: int, chat_id: int | str, text: str) -> dict:
+        return await self._request(
+            "POST", f"/requests/{request_id}/messages/citizen",
             json={"citizen_chat_id": str(chat_id), "text": text},
         )
 

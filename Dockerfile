@@ -13,6 +13,7 @@ COPY alembic.ini .
 COPY app ./app
 COPY scripts ./scripts
 COPY streamlit_app.py .
+COPY data ./data
 
 RUN useradd --create-home --uid 1000 app && chown -R app /app
 USER app

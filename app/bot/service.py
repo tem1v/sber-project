@@ -23,7 +23,7 @@ from app.bot.backend import BackendClient, BackendError
 log = logging.getLogger("civicflow.bot")
 
 MIN_TEXT_CHARS = 12
-_REPLY_CB = re.compile(r"^reply:(\d+)$")
+_CALLBACK = re.compile(r"^(reply|chat):(\d+)$")
 
 
 class Messenger(Protocol):
@@ -34,6 +34,10 @@ class Messenger(Protocol):
 
 def reply_keyboard(request_id: int) -> dict:
     return {"inline_keyboard": [[{"text": texts.REPLY_BUTTON, "callback_data": f"reply:{request_id}"}]]}
+
+
+def chat_keyboard(request_id: int) -> dict:
+    return {"inline_keyboard": [[{"text": texts.CHAT_BUTTON, "callback_data": f"chat:{request_id}"}]]}
 
 
 class FloodGuard:
@@ -69,8 +73,10 @@ class CitizenBot:
         self.flood = flood or FloodGuard(limit=12)
         # chat_id -> request_id, по которому ждём ответ на уточнение (нажата кнопка «Ответить»)
         self.awaiting: dict[str, int] = {}
-        # (chat_id, message_id) отправленного уточнения -> request_id: ответ «реплаем» на сообщение
-        self.clarification_messages: dict[tuple[str, int], int] = {}
+        # chat_id -> request_id: открытый чат с сотрудником (до /cancel)
+        self.chats: dict[str, int] = {}
+        # (chat_id, message_id) отправленного уточнения/сообщения -> (request_id, вид): ответ «реплаем»
+        self.sent_messages: dict[tuple[str, int], tuple[int, str]] = {}
 
     # ── входящие обновления ─────────────────────────────────
     async def handle_update(self, update: dict) -> None:
@@ -84,13 +90,18 @@ class CitizenBot:
 
     async def _on_callback(self, cq: dict) -> None:
         chat_id = str(cq["message"]["chat"]["id"]) if cq.get("message") else str(cq["from"]["id"])
-        match = _REPLY_CB.match(cq.get("data") or "")
+        match = _CALLBACK.match(cq.get("data") or "")
         await self.tg.answer_callback(cq["id"])
         if self.flood.check(chat_id) != "ok":
             return
         if not match:
             return
-        request_id = int(match.group(1))
+        kind, request_id = match.group(1), int(match.group(2))
+        if kind == "chat":
+            self.awaiting.pop(chat_id, None)
+            self.chats[chat_id] = request_id
+            await self.tg.send_message(chat_id, texts.CHAT_ENTERED.format(id=request_id))
+            return
         self.awaiting[chat_id] = request_id
         await self.tg.send_message(chat_id, texts.REPLY_PROMPT.format(id=request_id))
 
@@ -115,10 +126,16 @@ class CitizenBot:
             return
 
         replied_to = (msg.get("reply_to_message") or {}).get("message_id")
-        request_id = self.clarification_messages.get((chat_id, replied_to)) if replied_to else None
-        request_id = request_id or self.awaiting.get(chat_id)
+        target = self.sent_messages.get((chat_id, replied_to)) if replied_to else None
+        if target and target[1] == "message":
+            await self._on_chat_message(chat_id, target[0], text)
+            return
+        request_id = target[0] if target else self.awaiting.get(chat_id)
         if request_id is not None:
             await self._on_clarification_answer(chat_id, request_id, text)
+            return
+        if chat_id in self.chats:
+            await self._on_chat_message(chat_id, self.chats[chat_id], text)
             return
 
         await self._on_new_request(chat_id, text)
@@ -134,8 +151,12 @@ class CitizenBot:
                 return
             await self.tg.send_message(chat_id, texts.my_requests(items) if items else texts.NO_REQUESTS)
         elif command == "/cancel":
+            in_chat = self.chats.pop(chat_id, None) is not None
             had = self.awaiting.pop(chat_id, None) is not None
-            await self.tg.send_message(chat_id, texts.REPLY_CANCELLED if had else texts.NOTHING_TO_CANCEL)
+            if in_chat:
+                await self.tg.send_message(chat_id, texts.CHAT_LEFT)
+            else:
+                await self.tg.send_message(chat_id, texts.REPLY_CANCELLED if had else texts.NOTHING_TO_CANCEL)
         else:
             await self.tg.send_message(chat_id, texts.HELP)
 
@@ -179,6 +200,18 @@ class CitizenBot:
             log.warning("Повторный анализ #%s не выполнен: %s", request_id, exc.code or exc)
         await self.tg.send_message(chat_id, texts.reply_accepted(request_id))
 
+    async def _on_chat_message(self, chat_id: str, request_id: int, text: str) -> None:
+        try:
+            await self.backend.citizen_message(request_id, chat_id, text)
+        except BackendError as exc:
+            if exc.status == 404:
+                self.chats.pop(chat_id, None)
+                await self.tg.send_message(chat_id, texts.CHAT_LEFT)
+            else:
+                await self.tg.send_message(chat_id, texts.SERVICE_DOWN)
+            return
+        await self.tg.send_message(chat_id, texts.CHAT_SENT)
+
     # ── исходящие уведомления (outbox) ──────────────────────
     async def deliver_notifications(self) -> int:
         """Отправить ожидающие сообщения. Возвращает число доставленных."""
@@ -190,7 +223,8 @@ class CitizenBot:
         delivered = 0
         for item in pending:
             request_id = item["request_id"]
-            markup = reply_keyboard(request_id) if item["kind"] == "clarification" else None
+            markup = {"clarification": reply_keyboard, "message": chat_keyboard}.get(item["kind"])
+            markup = markup(request_id) if markup else None
             try:
                 sent = await self.tg.send_message(item["recipient"], item["text"], reply_markup=markup)
             except Exception as exc:  # noqa: BLE001
@@ -200,8 +234,8 @@ class CitizenBot:
                 except BackendError:
                     pass
                 continue
-            if item["kind"] == "clarification" and sent and "message_id" in sent:
-                self.clarification_messages[(str(item["recipient"]), sent["message_id"])] = request_id
+            if item["kind"] in ("clarification", "message") and sent and "message_id" in sent:
+                self.sent_messages[(str(item["recipient"]), sent["message_id"])] = (request_id, item["kind"])
             try:
                 await self.backend.mark_sent(item["id"])
             except BackendError:

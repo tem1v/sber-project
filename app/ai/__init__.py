@@ -1,10 +1,20 @@
 """AI/NLP-слой. Выбор экстрактора — через настройку EXTRACTOR."""
 
 from collections.abc import Callable
+from contextvars import ContextVar
 
 from app.ai.schemas import AnalysisEnvelope, AnalysisResult, RunMeta
 
 Extractor = Callable[[str], AnalysisResult]
+
+# Расход последнего вызова LLM-экстрактора (токены, латентность) — для трассировки агента.
+_last_usage: ContextVar[dict | None] = ContextVar("civicflow_last_llm_usage", default=None)
+
+
+def pop_last_usage() -> dict | None:
+    usage = _last_usage.get()
+    _last_usage.set(None)
+    return usage
 
 
 def to_routing_taxonomy(result: AnalysisResult) -> AnalysisResult:
@@ -41,13 +51,27 @@ def get_extractor(name: str) -> Extractor:
         return extract
     if name == "llm":
         # Модуль Участника 1: функция extract(text: str) -> AnalysisResult.
-        from app.ai.extraction import extract as llm_extract
+        from app.ai.extraction import analyze_request
 
         def extract(text: str) -> AnalysisResult:
-            return to_routing_taxonomy(llm_extract(text))
+            envelope = analyze_request(text)
+            meta = envelope.meta
+            _last_usage.set(
+                {
+                    "prompt_tokens": meta.prompt_tokens,
+                    "completion_tokens": meta.completion_tokens,
+                    "latency_ms": meta.latency_ms,
+                    "model": meta.model,
+                    "provider": meta.provider,
+                }
+            )
+            result = envelope.result.model_copy(
+                update={"model_version": meta.model, "prompt_version": meta.prompt_version}
+            )
+            return to_routing_taxonomy(result)
 
         return extract
     raise ValueError(f"Неизвестный экстрактор: {name}")
 
 
-__all__ = ["AnalysisEnvelope", "AnalysisResult", "Extractor", "RunMeta", "get_extractor", "to_routing_taxonomy"]
+__all__ = ["AnalysisEnvelope", "AnalysisResult", "Extractor", "RunMeta", "get_extractor", "pop_last_usage", "to_routing_taxonomy"]

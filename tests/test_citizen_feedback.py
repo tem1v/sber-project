@@ -171,3 +171,70 @@ def test_citizen_rate_limit(client, create, monkeypatch):
     # окно прошло — снова можно
     monkeypatch.setattr(get_settings(), "citizen_window_minutes", 0)
     _tg(create)
+
+
+# ── чат сотрудника с гражданином ──────────────────────────────
+
+
+def test_chat_round_trip(client, create):
+    rid = _tg(create)["id"]
+    r = client.post(f"/api/v1/requests/{rid}/messages", json={"text": "Какой подъезд?", "author": "op-1"})
+    assert r.status_code == 201, r.text
+    assert r.json()["direction"] == "to_citizen" and r.json()["delivery"] == "pending"
+    pending = _pending(client)
+    assert [n["kind"] for n in pending] == ["message"] and "Какой подъезд?" in pending[0]["text"]
+
+    # чужой чат — как будто обращения нет
+    r = client.post(f"/api/v1/requests/{rid}/messages/citizen", json={"citizen_chat_id": "1", "text": "x"})
+    assert r.status_code == 404
+    r = client.post(f"/api/v1/requests/{rid}/messages/citizen", json={"citizen_chat_id": CHAT, "text": "Второй подъезд"})
+    assert r.status_code == 201
+    client.post(f"/api/v1/notifications/{pending[0]['id']}/sent")
+
+    chat = client.get(f"/api/v1/requests/{rid}/messages").json()
+    assert chat["can_send"] is True
+    assert [(i["direction"], i["text"], i["delivery"]) for i in chat["items"]] == [
+        ("to_citizen", "Какой подъезд?", "sent"),
+        ("from_citizen", "Второй подъезд", None),
+    ]
+    # сообщение гражданина учитывается при повторном анализе, исходный текст не меняется
+    _analyze(client, rid)
+    run = client.get(f"/api/v1/requests/{rid}/trace").json()["runs"][-1]
+    detail = client.get(f"/api/v1/requests/{rid}").json()
+    assert detail["request"]["raw_text"] == NORMAL
+    from app.db.models import AgentRun  # noqa: F401  (state хранит текст анализа)
+    assert run["status"] == "succeeded"
+
+
+def test_chat_timeline_includes_clarification_and_status(client, create):
+    rid = _tg(create, NO_ADDRESS)["id"]
+    _analyze(client, rid)
+    client.post(f"/api/v1/requests/{rid}/review", json={"decision": "request_clarification"})
+    client.post(f"/api/v1/requests/{rid}/clarification")
+    client.post(f"/api/v1/requests/{rid}/citizen-reply", json={"citizen_chat_id": CHAT, "text": "ул. Гагарина, д. 7"})
+    client.post(f"/api/v1/requests/{rid}/messages", json={"text": "Спасибо, приняли"})
+    kinds = [i["kind"] for i in client.get(f"/api/v1/requests/{rid}/messages").json()["items"]]
+    assert kinds == ["clarification", "clarification_answer", "chat"]
+
+
+def test_chat_unavailable_without_telegram(client, create):
+    rid = create(NORMAL)["id"]
+    r = client.post(f"/api/v1/requests/{rid}/messages", json={"text": "привет"})
+    assert r.status_code == 409 and r.json()["code"] == "NO_CITIZEN_CHANNEL"
+    assert client.get(f"/api/v1/requests/{rid}/messages").json() == {"request_id": rid, "can_send": False, "items": []}
+    assert client.post(f"/api/v1/requests/{rid}/messages", json={"text": "  "}).status_code == 422
+
+
+def test_analysis_text_includes_chat(db):
+    from app.db.models import Request, RequestMessage
+    from app.services.notifications import analysis_text
+
+    req = Request(source_channel="telegram", raw_text="Яма", received_at=__import__("datetime").datetime.now(),
+                  status="new", citizen_chat_id=CHAT, metadata_json={})
+    db.add(req)
+    db.flush()
+    db.add(RequestMessage(request_id=req.id, direction="from_citizen", author="citizen", text="у дома 5"))
+    db.add(RequestMessage(request_id=req.id, direction="to_citizen", author="op", text="где?"))
+    db.flush()
+    db.refresh(req)
+    assert analysis_text(req) == "Яма\n\nСообщение гражданина в чате: у дома 5"

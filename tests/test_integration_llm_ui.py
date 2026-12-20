@@ -29,6 +29,10 @@ def llm_mode(monkeypatch):
         ("социальная поддержка", "Социальная защита"),
         ("ЖКХ", "ЖКХ"),
         ("неизвестная тема", "неизвестная тема"),
+        ("торговля", "Торговля и реклама"),
+        ("школьная инфраструктура", "Образование"),
+        ("незаконное строительство", "Строительство"),
+        ("Благоустройство", "Благоустройство"),
     ],
 )
 def test_canonical_topic(name, expected):
@@ -191,3 +195,23 @@ def test_mock_store_resolve():
     registered = [r for r in store.list() if r.status == "registered"]
     if registered:
         assert store.resolve(registered[0].id).status == "resolved"
+
+
+def test_secondary_topic_does_not_override_main_department(client, analyzed, override_agent):
+    """Регрессия из оценки (case-23/27): проверка второй темы перезаписывала ведомство главной."""
+    from tests.test_llm_agent import PolicyLLM
+    from app.agent.agent import LLMAgent
+
+    script = [
+        ("analyze_text", {}, "анализ"),
+        ("find_department", {}, "главная тема"),
+        ("find_department", {"topic": "Транспорт"}, "вторая тема"),
+        ("validate_route", {}, "проверка"),
+        ("finish", {"reason": "готово"}, "конец"),
+    ]
+    override_agent(LLMAgent(llm=PolicyLLM(lambda results, messages: script[len(results)])))
+    text = "На улице Ленина, д. 5 не вывозят мусор, а автобус 12 ходит раз в час"
+    rid = analyzed(text)["request_id"]
+    detail = client.get(f"/api/v1/requests/{rid}").json()
+    assert detail["request"]["department_name"] == "Отдел благоустройства"
+    assert {c["department_code"] for c in detail["department_candidates"]} >= {"BLAG", "TRANSPORT"}

@@ -11,7 +11,7 @@ from pydantic_core import to_jsonable_python
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.agent.base import AgentError
+from app.agent.base import AgentError, AgentUnavailableError
 from app.agent.state import AgentState
 from app.core.config import Settings
 from app.db.models import AgentRun, AgentTrace
@@ -32,6 +32,8 @@ class ToolContext:
     db: Session
     settings: Settings
     state: AgentState
+    # Инструмент может сообщить расход токенов своих вызовов LLM (например, analyze_text).
+    token_usage: dict[str, Any] | None = None
 
 
 @dataclass
@@ -94,8 +96,13 @@ class ToolRegistry:
             self.agent_steps += 1
         self.steps += 1
         arguments = arguments or {}
+        if decision is None and isinstance(arguments.get("reason"), str):
+            decision = arguments["reason"]
         started = time.perf_counter()
         tool = self._tools.get(name)
+        self._ctx.state = self.state
+        self._ctx.token_usage = None
+        fatal: AgentUnavailableError | None = None
         try:
             if tool is None:
                 raise LookupError(f"Неизвестный инструмент: {name}. Доступны: {', '.join(self._tools)}")
@@ -103,6 +110,9 @@ class ToolRegistry:
             result = ToolResult(ok=True, data=to_jsonable_python(tool.func(self._ctx, args)))
         except SQLAlchemyError:
             raise
+        except AgentUnavailableError as exc:  # модель недоступна — фиксируем шаг и прерываем запуск
+            fatal = exc
+            result = ToolResult(ok=False, error=str(exc))
         except ValidationError as exc:
             result = ToolResult(ok=False, error=f"Некорректные аргументы: {exc.errors(include_url=False)}")
         except Exception as exc:  # ошибка инструмента возвращается агенту, а не роняет запуск
@@ -120,9 +130,24 @@ class ToolRegistry:
                 decision=decision,
                 error=result.error,
                 duration_ms=duration_ms,
-                token_usage=token_usage,
+                token_usage=_merge_usage(token_usage, self._ctx.token_usage),
             )
         )
         self.db.flush()
         self.state.history.append(f"{self.steps}:{name}:{'ok' if result.ok else 'error'}")
+        if fatal is not None:
+            raise fatal
         return result
+
+
+def _merge_usage(*parts: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Склеить расход токенов агента и инструмента: {"agent": {...}, "tool": {...}}."""
+    agent, tool = parts
+    if not agent and not tool:
+        return None
+    merged: dict[str, Any] = {}
+    if agent:
+        merged["agent"] = agent
+    if tool:
+        merged["tool"] = tool
+    return merged

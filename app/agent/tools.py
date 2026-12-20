@@ -1,40 +1,50 @@
 """Инструменты агента. Каждый инструмент пишет результат в state и возвращает его агенту."""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from app.agent.base import AgentUnavailableError
 from app.agent.tools_registry import Tool, ToolContext
 from app.ai import get_extractor
 from app.ai.schemas import Topic
 from app.core.enums import UrgencyLevel
+from app.core.taxonomy import canonical_topic
 from app.guardrails.validators import validate_route
 from app.services.deadlines import calculate_deadline
 from app.services.duplicates import find_similar
 from app.services.routing import find_department_candidates
 
 
-class NoArgs(BaseModel):
+class AgentArgs(BaseModel):
+    """Аргументы инструмента. Лишние поля — ошибка (модель получает её и исправляется)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(None, max_length=300, description="Коротко: зачем вызываешь инструмент")
+
+
+class NoArgs(AgentArgs):
     pass
 
 
-class SearchSimilarArgs(BaseModel):
+class SearchSimilarArgs(AgentArgs):
     limit: int = Field(5, ge=1, le=20)
 
 
-class FindDepartmentArgs(BaseModel):
+class FindDepartmentArgs(AgentArgs):
     topic: str | None = Field(None, description="Тема; по умолчанию — темы из анализа")
     subtopic: str | None = None
 
 
-class ValidateRouteArgs(BaseModel):
+class ValidateRouteArgs(AgentArgs):
     department_id: int | None = Field(None, description="По умолчанию — выбранное ведомство")
 
 
-class DeadlineArgs(BaseModel):
+class DeadlineArgs(AgentArgs):
     rule_id: int | None = Field(None, description="По умолчанию — правило выбранного ведомства")
 
 
-class FinishArgs(BaseModel):
-    reason: str = Field(min_length=1, max_length=500)
+class FinishArgs(AgentArgs):
+    reason: str = Field(min_length=1, max_length=500, description="Итог: почему карточка готова для сотрудника")
 
 
 def _require_analysis(ctx: ToolContext):
@@ -44,7 +54,18 @@ def _require_analysis(ctx: ToolContext):
 
 
 def analyze_text(ctx: ToolContext, _: NoArgs):
-    ctx.state.analysis = get_extractor(ctx.settings.extractor)(ctx.state.text)
+    from app.ai import pop_last_usage
+    from app.ai.extraction import AnalysisError
+
+    pop_last_usage()
+    try:
+        ctx.state.analysis = get_extractor(ctx.settings.extractor)(ctx.state.text)
+    except AnalysisError as exc:
+        if exc.code in {"llm_unavailable", "llm_auth_error", "llm_error"}:
+            raise AgentUnavailableError(str(exc)) from exc
+        raise
+    finally:
+        ctx.token_usage = pop_last_usage()
     return ctx.state.analysis
 
 
@@ -69,6 +90,17 @@ def find_department(ctx: ToolContext, args: FindDepartmentArgs):
     else:
         topics = _require_analysis(ctx).topics
     candidates = find_department_candidates(ctx.db, topics)
+    previous = ctx.state.chosen_department
+    main_topic = canonical_topic(ctx.state.analysis.topics[0].name) if ctx.state.analysis and ctx.state.analysis.topics else None
+    if args.topic and previous is not None and canonical_topic(args.topic) != main_topic:
+        # Проверка дополнительной темы не меняет ведомство, выбранное по главной теме.
+        merged = {c.department_id: c for c in [*ctx.state.department_candidates, *candidates]}
+        ctx.state.department_candidates = list(merged.values())
+        return {
+            "candidates": candidates,
+            "chosen": previous,
+            "note": "Ведомство по главной теме сохранено; кандидаты по дополнительной теме — альтернативы",
+        }
     ctx.state.department_candidates = candidates
     ctx.state.chosen_department = candidates[0] if candidates else None
     return {"candidates": candidates, "chosen": ctx.state.chosen_department}
@@ -102,6 +134,10 @@ def deadline_tool(ctx: ToolContext, args: DeadlineArgs):
 
 
 def finish(ctx: ToolContext, args: FinishArgs):
+    if ctx.state.analysis is None:
+        raise RuntimeError("Нельзя завершить без анализа текста — сначала вызовите analyze_text")
+    if ctx.state.validation is None:
+        raise RuntimeError("Нельзя завершить без проверки маршрута — сначала вызовите validate_route")
     ctx.state.finished = True
     ctx.state.finish_reason = args.reason
     return {"finished": True, "reason": args.reason}
@@ -109,10 +145,38 @@ def finish(ctx: ToolContext, args: FinishArgs):
 
 def build_default_tools() -> list[Tool]:
     return [
-        Tool("analyze_text", "Извлечь суть, адрес, темы, срочность и недостающие сведения из текста обращения", NoArgs, analyze_text),
-        Tool("search_similar", "Найти похожие обращения (кандидаты в дубликаты)", SearchSimilarArgs, search_similar),
-        Tool("find_department", "Подобрать ведомство по справочнику зон ответственности", FindDepartmentArgs, find_department),
-        Tool("validate_route", "Проверить маршрут guardrails: справочник, уверенность, срочность, противоречия", ValidateRouteArgs, validate_route_tool),
-        Tool("calculate_deadline", "Рассчитать срок по демо-регламенту", DeadlineArgs, deadline_tool),
-        Tool("finish", "Завершить анализ и передать карточку сотруднику", FinishArgs, finish),
+        Tool(
+            "analyze_text",
+            "Извлечь из текста обращения суть, адрес, темы, срочность, недостающие сведения и уточняющие "
+            "вопросы. Вызывается первым: без него остальные инструменты не работают.",
+            NoArgs, analyze_text,
+        ),
+        Tool(
+            "search_similar",
+            "Найти похожие обращения за последние дни (кандидаты в дубликаты). Обращения не объединяются.",
+            SearchSimilarArgs, search_similar,
+        ),
+        Tool(
+            "find_department",
+            "Подобрать ведомство по справочнику зон ответственности. Без аргументов — по темам из analyze_text; "
+            "topic — чтобы проверить другую тему из анализа.",
+            FindDepartmentArgs, find_department,
+        ),
+        Tool(
+            "validate_route",
+            "Проверка маршрута (guardrails): ведомство по справочнику, порог уверенности, срочность, адрес, "
+            "противоречия. Возвращает decision: ok / needs_review / clarify / escalate. Обязателен перед finish.",
+            ValidateRouteArgs, validate_route_tool,
+        ),
+        Tool(
+            "calculate_deadline",
+            "Рассчитать контрольный срок по демо-регламенту (для срочных — сокращённый). "
+            "Без аргументов — по правилу выбранного ведомства.",
+            DeadlineArgs, deadline_tool,
+        ),
+        Tool(
+            "finish",
+            "Завершить анализ и передать карточку сотруднику. Ничего не регистрирует и не отправляет.",
+            FinishArgs, finish,
+        ),
     ]

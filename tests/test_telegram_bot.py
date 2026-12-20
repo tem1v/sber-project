@@ -222,3 +222,37 @@ async def test_bot_flood_guard(app):
         await b.handle_update(msg("/start"))
     assert [m["text"] for m in tg.sent] == [texts.START, texts.START, texts.TOO_MANY_MESSAGES]
     await http.aclose()
+
+
+@pytest.mark.anyio
+async def test_chat_with_employee(bot, client):
+    await bot.handle_update(msg(NORMAL))
+    client.post("/api/v1/requests/1/messages", json={"text": "Какой подъезд?", "author": "op"})
+    assert await bot.deliver_notifications() == 1
+    sent = bot.fake.last()
+    assert "Какой подъезд?" in sent["text"]
+    assert sent["markup"]["inline_keyboard"][0][0]["callback_data"] == "chat:1"
+
+    await bot.handle_update(callback("chat:1"))
+    assert "Вы в чате" in bot.fake.last()["text"]
+    await bot.handle_update(msg("Второй подъезд"))
+    await bot.handle_update(msg("И лифт тоже не работает"))  # чат не закрывается после одного сообщения
+    assert bot.fake.last()["text"] == texts.CHAT_SENT
+    items = client.get("/api/v1/requests/1/messages").json()["items"]
+    assert [i["text"] for i in items if i["direction"] == "from_citizen"] == ["Второй подъезд", "И лифт тоже не работает"]
+    assert items[0]["delivery"] == "sent"
+
+    await bot.handle_update(msg("/cancel"))
+    assert bot.fake.last()["text"] == texts.CHAT_LEFT
+    await bot.handle_update(msg("Во дворе дома 3 по улице Мира сломана скамейка"))
+    assert "№2" in bot.fake.last()["text"]  # после выхода — новое обращение
+
+
+@pytest.mark.anyio
+async def test_chat_reply_by_quoting(bot, client):
+    await bot.handle_update(msg(NORMAL))
+    client.post("/api/v1/requests/1/messages", json={"text": "Уточните этаж"})
+    await bot.deliver_notifications()
+    await bot.handle_update(msg("Пятый этаж", reply_to=bot.fake.last()["message_id"]))
+    assert bot.fake.last()["text"] == texts.CHAT_SENT
+    assert client.get("/api/v1/requests/1/messages").json()["items"][-1]["text"] == "Пятый этаж"
