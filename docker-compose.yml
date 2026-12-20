@@ -44,7 +44,7 @@ services:
       - path: .env
         required: false
     environment:
-      UI_DATA_SOURCE: ${UI_DATA_SOURCE:-api}
+      UI_DATA_SOURCE: api  # в Docker интерфейс всегда работает через backend
       API_BASE_URL: http://api:8000
     command: ["streamlit", "run", "streamlit_app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", "--browser.gatherUsageStats=false"]
     healthcheck:
