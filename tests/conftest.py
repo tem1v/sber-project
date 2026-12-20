@@ -1,6 +1,22 @@
 import os
 from collections.abc import Callable, Iterator
 
+# Тесты изолированы от локального .env: никаких реальных LLM, ключей и токенов.
+# Переменные окружения приоритетнее .env в pydantic-settings.
+os.environ.update(
+    {
+        "EXTRACTOR": "rule_based",
+        "AGENT_MODE": "rule_based",
+        "LLM_PROVIDER": "mock",
+        "OPENAI_API_KEY": "",
+        "GIGACHAT_AUTH_KEY": "",
+        "TELEGRAM_BOT_TOKEN": "",
+        "UI_DATA_SOURCE": "mock",
+        "CITIZEN_MAX_REQUESTS": "3",
+        "CITIZEN_WINDOW_MINUTES": "10",
+    }
+)
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker

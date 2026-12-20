@@ -9,7 +9,7 @@ import logging
 
 from app.bot import texts
 from app.bot.backend import BackendClient
-from app.bot.service import CitizenBot
+from app.bot.service import CitizenBot, FloodGuard
 from app.bot.telegram import TelegramClient
 from app.core.config import get_settings
 
@@ -28,7 +28,7 @@ async def main() -> None:
 
     telegram = TelegramClient(settings.telegram_bot_token.get_secret_value(), api_url=settings.telegram_api_url)
     backend = BackendClient(settings.bot_backend_url)
-    bot = CitizenBot(telegram, backend)
+    bot = CitizenBot(telegram, backend, flood=FloodGuard(limit=settings.bot_max_messages_per_minute))
     try:
         await telegram.set_commands(texts.COMMANDS)
     except Exception as exc:  # noqa: BLE001

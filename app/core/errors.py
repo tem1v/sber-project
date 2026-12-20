@@ -46,3 +46,8 @@ class UnprocessableError(ApiError):
 class ServiceUnavailableError(ApiError):
     status_code = 503
     code = "SERVICE_UNAVAILABLE"
+
+
+class TooManyRequestsError(ApiError):
+    status_code = 429
+    code = "RATE_LIMITED"

@@ -12,6 +12,9 @@
 import asyncio
 import logging
 import re
+import time
+from collections import deque
+from collections.abc import Callable
 from typing import Protocol
 
 from app.bot import texts
@@ -33,10 +36,37 @@ def reply_keyboard(request_id: int) -> dict:
     return {"inline_keyboard": [[{"text": texts.REPLY_BUTTON, "callback_data": f"reply:{request_id}"}]]}
 
 
+class FloodGuard:
+    """Скользящее окно: не больше `limit` сообщений с чата за `window_s` секунд."""
+
+    def __init__(self, limit: int, window_s: float = 60.0, clock: Callable[[], float] = time.monotonic) -> None:
+        self.limit = limit
+        self.window_s = window_s
+        self.clock = clock
+        self._hits: dict[str, deque[float]] = {}
+        self._warned: set[str] = set()
+
+    def check(self, chat_id: str) -> str:
+        """'ok' — обработать; 'warn' — первый перебор (предупредить); 'drop' — молча игнорировать."""
+        now = self.clock()
+        hits = self._hits.setdefault(chat_id, deque())
+        while hits and now - hits[0] > self.window_s:
+            hits.popleft()
+        if len(hits) >= self.limit:
+            if chat_id in self._warned:
+                return "drop"
+            self._warned.add(chat_id)
+            return "warn"
+        hits.append(now)
+        self._warned.discard(chat_id)
+        return "ok"
+
+
 class CitizenBot:
-    def __init__(self, messenger: Messenger, backend: BackendClient) -> None:
+    def __init__(self, messenger: Messenger, backend: BackendClient, *, flood: FloodGuard | None = None) -> None:
         self.tg = messenger
         self.backend = backend
+        self.flood = flood or FloodGuard(limit=12)
         # chat_id -> request_id, по которому ждём ответ на уточнение (нажата кнопка «Ответить»)
         self.awaiting: dict[str, int] = {}
         # (chat_id, message_id) отправленного уточнения -> request_id: ответ «реплаем» на сообщение
@@ -56,6 +86,8 @@ class CitizenBot:
         chat_id = str(cq["message"]["chat"]["id"]) if cq.get("message") else str(cq["from"]["id"])
         match = _REPLY_CB.match(cq.get("data") or "")
         await self.tg.answer_callback(cq["id"])
+        if self.flood.check(chat_id) != "ok":
+            return
         if not match:
             return
         request_id = int(match.group(1))
@@ -65,6 +97,11 @@ class CitizenBot:
     async def _on_message(self, msg: dict) -> None:
         chat = msg.get("chat") or {}
         chat_id = str(chat.get("id"))
+        verdict = self.flood.check(chat_id)
+        if verdict == "warn":
+            await self.tg.send_message(chat_id, texts.TOO_MANY_MESSAGES)
+        if verdict != "ok":
+            return
         if chat.get("type", "private") != "private":
             await self.tg.send_message(chat_id, texts.ONLY_PRIVATE)
             return
@@ -108,7 +145,10 @@ class CitizenBot:
             return
         try:
             created = await self.backend.create_request(text, chat_id)
-        except BackendError:
+        except BackendError as exc:
+            if exc.code == "RATE_LIMITED":
+                await self.tg.send_message(chat_id, texts.RATE_LIMITED)
+                return
             log.warning("Не удалось создать обращение из Telegram", exc_info=True)
             await self.tg.send_message(chat_id, texts.SERVICE_DOWN)
             return

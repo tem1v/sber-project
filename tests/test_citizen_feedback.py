@@ -154,3 +154,20 @@ def test_outbox_delivery_marks(client, create):
     assert client.post(f"/api/v1/notifications/{nid2}/failed", json={"error": "x"}).status_code == 409
     assert _pending(client) == []
     assert client.post("/api/v1/notifications/999/sent").status_code == 404
+
+
+def test_citizen_rate_limit(client, create, monkeypatch):
+    from app.core.config import get_settings
+
+    for _ in range(3):
+        _tg(create)
+    r = client.post("/api/v1/requests", json={"raw_text": NORMAL, "source_channel": "telegram", "citizen_chat_id": CHAT})
+    assert r.status_code == 429 and r.json()["code"] == "RATE_LIMITED"
+    assert r.json()["details"] == {"limit": 3, "window_minutes": 10}
+    # другие чаты и обращения без чата (сайт, телефон) не ограничиваются
+    _tg(create, chat="9")
+    for _ in range(4):
+        create(NORMAL)
+    # окно прошло — снова можно
+    monkeypatch.setattr(get_settings(), "citizen_window_minutes", 0)
+    _tg(create)

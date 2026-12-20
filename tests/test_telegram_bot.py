@@ -189,3 +189,36 @@ async def test_backend_down(app):
     assert tg.last()["text"] == texts.SERVICE_DOWN
     assert await b.deliver_notifications() == 0
     await http.aclose()
+
+
+@pytest.mark.anyio
+async def test_bot_rate_limited_by_backend(bot, client):
+    for i in range(3):
+        await bot.handle_update(msg(f"Не работает фонарь у дома {i + 1} на улице Ленина"))
+    await bot.handle_update(msg("Не работает фонарь у дома 9 на улице Ленина"))
+    assert bot.fake.last()["text"] == texts.RATE_LIMITED
+    assert client.get("/api/v1/requests").json()["total"] == 3
+
+
+def test_flood_guard_window():
+    from app.bot.service import FloodGuard
+
+    now = [0.0]
+    guard = FloodGuard(limit=3, window_s=60, clock=lambda: now[0])
+    assert [guard.check("a") for _ in range(5)] == ["ok", "ok", "ok", "warn", "drop"]
+    assert guard.check("b") == "ok"  # другие чаты не затронуты
+    now[0] = 61
+    assert guard.check("a") == "ok"  # окно прошло
+
+
+@pytest.mark.anyio
+async def test_bot_flood_guard(app):
+    from app.bot.service import FloodGuard
+
+    http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+    tg = FakeTelegram()
+    b = CitizenBot(tg, BackendClient("http://testserver", http=http), flood=FloodGuard(limit=2))
+    for _ in range(5):
+        await b.handle_update(msg("/start"))
+    assert [m["text"] for m in tg.sent] == [texts.START, texts.START, texts.TOO_MANY_MESSAGES]
+    await http.aclose()

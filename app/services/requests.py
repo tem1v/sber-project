@@ -1,6 +1,6 @@
 """Обращения: создание, выборка, карточка, связи-дубликаты."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -21,13 +21,35 @@ from app.api.schemas import (
     RouteCheck,
 )
 from app.core.enums import DraftStatus, LinkStatus, RequestStatus, RunStatus
-from app.core.errors import ConflictError, NotFoundError
-from app.core.taxonomy import utcnow
+from app.core.config import Settings, get_settings
+from app.core.errors import ConflictError, NotFoundError, TooManyRequestsError
+from app.core.taxonomy import ensure_aware, utcnow
 from app.db.models import AgentRun, Request, RequestLink
 from app.services.statuses import REVIEWABLE, can_transition
 
 
-def create_request(db: Session, payload: RequestCreate) -> Request:
+def _check_citizen_rate_limit(db: Session, chat_id: str, settings: Settings) -> None:
+    """Антифлуд по чату гражданина: каждое обращение — это запуск агента и платный вызов LLM."""
+    since = utcnow() - timedelta(minutes=settings.citizen_window_minutes)
+    # Последние N дат создания; сравнение в Python — одинаково на PostgreSQL и SQLite.
+    last = db.scalars(
+        select(Request.created_at)
+        .where(Request.citizen_chat_id == chat_id)
+        .order_by(Request.id.desc())
+        .limit(settings.citizen_max_requests)
+    ).all()
+    recent = sum(1 for created in last if ensure_aware(created) >= since)
+    if recent >= settings.citizen_max_requests:
+        raise TooManyRequestsError(
+            f"Не больше {settings.citizen_max_requests} обращений за {settings.citizen_window_minutes} мин. "
+            "с одного чата",
+            details={"limit": settings.citizen_max_requests, "window_minutes": settings.citizen_window_minutes},
+        )
+
+
+def create_request(db: Session, payload: RequestCreate, settings: Settings | None = None) -> Request:
+    if payload.citizen_chat_id:
+        _check_citizen_rate_limit(db, payload.citizen_chat_id, settings or get_settings())
     req = Request(
         raw_text=payload.raw_text,
         source_channel=payload.source_channel.value,

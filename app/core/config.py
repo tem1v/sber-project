@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     telegram_api_url: str = "https://api.telegram.org"
     bot_backend_url: str = "http://localhost:8000"
     bot_notify_interval_s: float = 3.0
+    # Антифлуд: не больше N новых обращений с одного чата за окно (проверяет backend).
+    citizen_max_requests: int = 3
+    citizen_window_minutes: int = 10
+    # Антиспам в самом боте: не больше N любых сообщений с одного чата в минуту.
+    bot_max_messages_per_minute: int = 12
 
     @field_validator(
         "gigachat_auth_key",

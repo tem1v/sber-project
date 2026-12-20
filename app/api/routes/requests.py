@@ -38,10 +38,17 @@ RequestId = Annotated[int, Path(gt=0, description="ID обращения")]
 ERRORS = {404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 422: {"model": ErrorOut}}
 
 
-@router.post("", status_code=201, response_model=RequestOut, responses={422: {"model": ErrorOut}})
-def create_request(payload: RequestCreate, db: DB) -> RequestOut:
-    """Создать обращение. Анализ запускается отдельно: POST /requests/{id}/analyze."""
-    return svc.to_request_out(svc.create_request(db, payload))
+@router.post(
+    "", status_code=201, response_model=RequestOut, responses={422: {"model": ErrorOut}, 429: {"model": ErrorOut}}
+)
+def create_request(
+    payload: RequestCreate, db: DB, settings: Annotated[Settings, Depends(get_settings_dep)]
+) -> RequestOut:
+    """Создать обращение. Анализ запускается отдельно: POST /requests/{id}/analyze.
+
+    С `citizen_chat_id` действует антифлуд (429 RATE_LIMITED), см. CITIZEN_MAX_REQUESTS.
+    """
+    return svc.to_request_out(svc.create_request(db, payload, settings))
 
 
 @router.get("", response_model=RequestList)
