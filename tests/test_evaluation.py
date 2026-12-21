@@ -83,3 +83,31 @@ def test_end_to_end_rule_based():
     assert "case-01" in by_id["case-11"]["duplicate_cases"]
     assert m["technical_error_rate"] == 0.0 and m["latency_s"]["p50"] is not None
     assert by_id["case-01"]["steps"][0]["tool"] == "analyze_text"
+
+
+def test_clarification_useful_questions():
+    from app.evaluation.metrics import clarification_scores, question_topics
+
+    assert question_topics("Уточните, пожалуйста, адрес: улица и номер дома") == {"location"}
+    assert "problem" in question_topics("Опишите подробнее, в чём проблема?")
+    assert "details" in question_topics("Какая именно выплата не приходит?")
+
+    def row(clarify, questions, rejected=False):
+        return {"expected": {"clarify_about": clarify}, "clarifying_questions": questions,
+                "rejected_by_validation": rejected}
+
+    rows = [
+        row(["location"], ["Укажите адрес дома", "Как вас зовут?"]),  # 1 полезный из 2
+        row(["problem", "location"], ["Что именно случилось?"]),       # покрыта 1 из 2 потребностей
+        row(["details"], []),                                           # не спросили
+        row(None, ["Где это?"]),                                        # лишний вопрос: данных хватает
+        row(["problem"], [], rejected=True),                            # пустой ввод — не учитывается
+    ]
+    m = clarification_scores(rows)
+    assert m["questions_total"] == 4 and m["useful_questions"] == 2
+    assert m["useful_rate"] == 0.5
+    assert m["coverage"] == 0.5          # 2 из 4 недостающих сведений
+    assert m["asked_when_needed"] == round(2 / 3, 4)
+    assert m["unnecessary_questions"] == 1
+    # старые отчёты без сохранённых вопросов — метрики нет, а не ноль
+    assert clarification_scores([{"expected": {}}]) is None

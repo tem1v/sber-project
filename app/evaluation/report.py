@@ -13,6 +13,17 @@ def _num(value: Any, unit: str = "") -> str:
     return "—" if value is None else f"{value}{unit}"
 
 
+def _clarification_line(c: dict | None) -> str:
+    if not c:
+        return "| Доля полезных уточняющих вопросов | — (вопросы не сохранялись) |"
+    return (
+        f"| Доля полезных уточняющих вопросов | {_pct(c['useful_rate'])} "
+        f"({c['useful_questions']} из {c['questions_total']}; покрытие недостающих сведений "
+        f"{_pct(c['coverage'])}, спросили в {_pct(c['asked_when_needed'])} нужных случаев, "
+        f"лишних вопросов {c['unnecessary_questions']}) |"
+    )
+
+
 def render_markdown(payload: dict[str, Any]) -> str:
     cfg, m, rows = payload["config"], payload["metrics"], payload["results"]
     tc, lat, tok, cost = m["tool_calling"], m["latency_s"], m["tokens"], m["cost"]
@@ -46,6 +57,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
         f"| Ложные эскалации | {_pct(m['urgent_false_alarm_rate'])} |",
         f"| Дубли precision / recall | {_pct(m['duplicates']['precision'])} / {_pct(m['duplicates']['recall'])} "
         f"(эталонных пар {m['duplicates']['expected_pairs']}, найдено {m['duplicates']['predicted_pairs']}) |",
+        _clarification_line(m.get("clarification")),
         f"| Доля технических ошибок | {_pct(m['technical_error_rate'])} |",
         "",
         "## Успех по категориям",

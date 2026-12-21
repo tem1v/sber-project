@@ -125,7 +125,43 @@ def _label(name: str, report: dict) -> str:
     if cfg["agent_effective"] != "llm" and cfg["extractor"] != "llm":
         return f"{name[:15]} · без LLM (заглушка)"
     prompt = cfg.get("extraction_prompt_version", "").rsplit(".", 1)[-1]
-    return f"{name[:15]} · агент {cfg['agent_effective']} · анализ {cfg['extractor']} · промпт {prompt}"
+    cases = len(report.get("results") or [])
+    return f"{name[:15]} · агент {cfg['agent_effective']} · анализ {cfg['extractor']} · промпт {prompt} · {cases} кейсов"
+
+
+def _clar(m: dict, key: str) -> str:
+    c = m.get("clarification")
+    return _pct(c[key]) if c else "— (вопросы не сохранялись)"
+
+
+def _questions(report: dict) -> None:
+    """Уточняющие вопросы прогона: о чём спросили и что требовалось по эталону."""
+    from app.evaluation.metrics import question_topics
+
+    rows = [r for r in report["results"] if "clarifying_questions" in r and not r.get("rejected_by_validation")]
+    if not rows:
+        st.caption("В этом прогоне вопросы не сохранялись (отчёт старше метрики).")
+        return
+    names = {"location": "место", "problem": "суть проблемы", "time": "время", "details": "детали"}
+    table = []
+    for r in rows:
+        need = set(r["expected"].get("clarify_about") or [])
+        for q in r["clarifying_questions"] or [""]:
+            topics = question_topics(q) if q else set()
+            if not q:
+                verdict = "❌ не спросили" if need else "—"
+            elif not need:
+                verdict = "➖ лишний"
+            else:
+                verdict = "✅" if topics & need else "❌ не о том"
+            table.append({
+                "кейс": r["case_id"],
+                "не хватает (эталон)": ", ".join(names[t] for t in sorted(need)) or "ничего",
+                "вопрос системы": q or "(не задан)",
+                "о чём вопрос": ", ".join(names[t] for t in sorted(topics)) or "—",
+                "полезен": verdict,
+            })
+    st.dataframe(pd.DataFrame(table), hide_index=True, use_container_width=True)
 
 
 def _evaluation() -> None:
@@ -158,6 +194,8 @@ def _evaluation() -> None:
         "Recall срочных": lambda m: _pct(m["urgent_recall"]),
         "Ложные эскалации": lambda m: _pct(m["urgent_false_alarm_rate"]),
         "Дубли precision / recall": lambda m: f"{_pct(m['duplicates']['precision'])} / {_pct(m['duplicates']['recall'])}",
+        "Полезные уточняющие вопросы": lambda m: _clar(m, "useful_rate"),
+        "Покрытие недостающих сведений": lambda m: _clar(m, "coverage"),
         "Техошибки": lambda m: _pct(m["technical_error_rate"]),
         "Кейсов": lambda m: str(m["cases"]),
     }
@@ -171,6 +209,14 @@ def _evaluation() -> None:
         {_label(n, reports[n]): {k: (v or 0) * 100 for k, v in metrics[n]["success_by_category"].items()} for n in chosen}
     )
     st.bar_chart(cats, stack=False, y_label="%")
+
+    st.markdown("#### Уточняющие вопросы")
+    st.caption(
+        "Вопрос полезен, если обращению действительно не хватает сведений (разметка `clarify_about` "
+        "в эталоне) и он спрашивает о недостающем. Покрытие — доля недостающих сведений, о которых спросили."
+    )
+    q_name = st.selectbox("Прогон", chosen, format_func=lambda n: _label(n, reports[n]), key="eval-questions")
+    _questions(reports[q_name])
 
     st.markdown("#### Неудачные кейсы")
     name = st.selectbox("Прогон", chosen, format_func=lambda n: _label(n, reports[n]), key="eval-failures")

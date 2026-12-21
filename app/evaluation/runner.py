@@ -67,7 +67,8 @@ def run_cases(cases: list[Case], *, run_no: int = 1) -> list[dict[str, Any]]:
             if created.status_code != 201:
                 # Некорректный ввод (например, пустой текст) отклонён валидацией — это контролируемый исход.
                 row.update(http_status=created.status_code, error_code=created.json().get("code"),
-                           rejected_by_validation=created.status_code == 422, latency_s=None, steps=[])
+                           rejected_by_validation=created.status_code == 422, latency_s=None, steps=[],
+                           clarifying_questions=[])
                 results.append(row)
                 continue
             rid = created.json()["id"]
@@ -95,6 +96,8 @@ def run_cases(cases: list[Case], *, run_no: int = 1) -> list[dict[str, Any]]:
                 model_version=(detail.get("analysis") or {}).get("model_version"),
                 route_reasons=(detail.get("route_check") or {}).get("reasons") or [],
                 duplicate_links=[link["related_request_id"] for link in detail.get("similar") or []],
+                clarifying_questions=list(extracted.get("clarifying_questions") or []),
+                missing_information=list(extracted.get("missing_information") or []),
             )
             runs = client.get(f"/api/v1/requests/{rid}/trace").json()["runs"]
             run = runs[-1] if runs else {}

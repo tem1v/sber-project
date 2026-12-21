@@ -3,12 +3,13 @@
 Обязательные: Task success, Tool calling, Latency p50/p95.
 Дополнительные: токены (input/output/cached), стоимость успешной задачи, точность аргументов,
 а также метрики ТЗ (п. 7.3): accuracy ведомства, recall срочных, precision/recall дублей,
-доля технических ошибок.
+доля полезных уточняющих вопросов, доля технических ошибок.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from typing import Any
 
@@ -88,6 +89,68 @@ def judge(row: dict[str, Any], accepted: set[str | None]) -> dict[str, Any]:
         "expected_urgent": expected_urgent,
         "escalated": escalated,
         "success": technical_ok and routing_ok and urgency_ok,
+    }
+
+
+# О чём может спрашивать уточняющий вопрос. Разметка нужного — expected.clarify_about в test_cases.json.
+QUESTION_TOPICS: dict[str, re.Pattern[str]] = {
+    "location": re.compile(
+        r"адрес|улиц|дом[ау]?\b|номер дома|где\b|мест[оа]|ориентир|остановк|район|подъезд|корпус|двор|маршрут",
+        re.I,
+    ),
+    "problem": re.compile(
+        r"что (именно|случил|произош|за проблем)|как(ая|ую|ой) (именно )?(проблем|ситуац|вопрос)|"
+        r"опиши|подробн|суть|в ч[её]м|уточните,? (пожалуйста,? )?(проблем|ситуац|суть)",
+        re.I,
+    ),
+    "time": re.compile(r"когда|врем|дат[аеуы]|час|период|как давно|с какого", re.I),
+    "details": re.compile(r"выплат|пособи|льгот|компенсац|какая именно|как(ой|ую) (именно )?вид", re.I),
+}
+
+
+def question_topics(question: str) -> set[str]:
+    return {name for name, pattern in QUESTION_TOPICS.items() if pattern.search(question)}
+
+
+def clarification_scores(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Доля полезных уточняющих вопросов (ТЗ п. 7.3): насколько вопрос закрывает недостающие данные.
+
+    Вопрос полезен, если обращению действительно не хватает сведений (эталон `clarify_about`) и вопрос
+    спрашивает хотя бы об одном недостающем. Покрытие — доля недостающих сведений, о которых спросили.
+    """
+    scored = [r for r in rows if "clarifying_questions" in r]
+    if not scored:
+        return None  # старый отчёт: вопросы не сохранялись
+    questions = useful = 0
+    needed_total = covered_total = 0
+    need_cases = asked_cases = 0
+    unnecessary = 0
+    for r in scored:
+        needed = set(r["expected"].get("clarify_about") or [])
+        if r.get("rejected_by_validation"):
+            continue  # пустой ввод отклонён до анализа — спрашивать некого
+        qs = [q for q in r.get("clarifying_questions") or [] if q and q.strip()]
+        questions += len(qs)
+        if not needed:
+            unnecessary += len(qs)
+            continue
+        need_cases += 1
+        asked_cases += bool(qs)
+        asked_about: set[str] = set()
+        for q in qs:
+            topics = question_topics(q)
+            asked_about |= topics
+            useful += bool(topics & needed)
+        needed_total += len(needed)
+        covered_total += len(needed & asked_about)
+    return {
+        "useful_rate": _rate(useful, questions),
+        "questions_total": questions,
+        "useful_questions": useful,
+        "coverage": _rate(covered_total, needed_total),
+        "asked_when_needed": _rate(asked_cases, need_cases),
+        "cases_needing_clarification": need_cases,
+        "unnecessary_questions": unnecessary,
     }
 
 
@@ -205,6 +268,7 @@ def compute(rows: list[dict[str, Any]], accepted: dict[str, set[str | None]], pr
         "urgent_recall": _rate(sum(r["checks"]["escalated"] for r in urgent_rows), len(urgent_rows)),
         "urgent_false_alarm_rate": _rate(sum(r["checks"]["escalated"] for r in calm_rows), len(calm_rows)),
         "duplicates": _duplicate_scores(rows),
+        "clarification": clarification_scores(rows),
         "technical_error_rate": _rate(n - technical, n),
         "success_by_category": {k: _rate(sum(v), len(v)) for k, v in sorted(by_category.items())},
     }
