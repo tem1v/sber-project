@@ -32,7 +32,7 @@ services:
       # rule_based — встроенная заглушка backend.
       EXTRACTOR: ${EXTRACTOR:-llm}
     ports:
-      - "8000:8000"
+      - "${API_PORT:-8000}:8000"
     restart: unless-stopped
 
   ui:
