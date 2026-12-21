@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" font-family="DejaVu Sans, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#37474f"/>
+    </marker>
+    <style>
+      .t{font-size:19px;font-weight:bold;fill:#1b2631}
+      .s{font-size:14.5px;fill:#2c3e50}
+      .m{font-size:13px;fill:#546e7a;font-family:DejaVu Sans Mono,monospace}
+      .l{font-size:13.5px;fill:#37474f;font-style:italic}
+      .ln{stroke:#37474f;stroke-width:2.2;fill:none}
+    </style>
+  </defs>
+  <rect width="1600" height="1080" fill="#ffffff"/>
+  <text x="800" y="48" text-anchor="middle" font-size="28" font-weight="bold" fill="#1b2631">CivicFlow — схема работы приложения</text>
+  <text x="800" y="78" text-anchor="middle" class="s">docker compose: db · api · ui · bot  (все сервисы — один образ civicflow:local)</text>
+
+  <!-- Гражданин -->
+  <rect x="40" y="120" width="290" height="80" rx="40" fill="#e3f2fd" stroke="#1e88e5" stroke-width="2"/>
+  <text x="185" y="155" text-anchor="middle" class="t">Гражданин</text>
+  <text x="185" y="180" text-anchor="middle" class="s">пишет в Telegram</text>
+
+  <rect x="40" y="270" width="290" height="190" rx="12" fill="#e3f2fd" stroke="#1e88e5" stroke-width="2"/>
+  <text x="185" y="302" text-anchor="middle" class="t">Telegram-бот</text>
+  <text x="185" y="324" text-anchor="middle" class="m">сервис bot · app/bot</text>
+  <text x="60" y="355" class="s">• приём обращений, /status</text>
+  <text x="60" y="380" class="s">• ответы на уточнения</text>
+  <text x="60" y="405" class="s">• чат с сотрудником</text>
+  <text x="60" y="430" class="s">• антифлуд и лимит обращений</text>
+  <line x1="185" y1="200" x2="185" y2="268" class="ln" marker-start="url(#a)" marker-end="url(#a)"/>
+
+  <!-- Сотрудник -->
+  <rect x="40" y="560" width="290" height="80" rx="40" fill="#e8f5e9" stroke="#43a047" stroke-width="2"/>
+  <text x="185" y="595" text-anchor="middle" class="t">Сотрудник</text>
+  <text x="185" y="620" text-anchor="middle" class="s">браузер</text>
+
+  <rect x="40" y="700" width="290" height="230" rx="12" fill="#e8f5e9" stroke="#43a047" stroke-width="2"/>
+  <text x="185" y="732" text-anchor="middle" class="t">Интерфейс сотрудника</text>
+  <text x="185" y="754" text-anchor="middle" class="m">Streamlit · :8501 · app/ui</text>
+  <text x="60" y="785" class="s">• очередь и карточка</text>
+  <text x="60" y="810" class="s">• решения, регистрация</text>
+  <text x="60" y="835" class="s">• чат с гражданином</text>
+  <text x="60" y="860" class="s">• трассировка агента</text>
+  <text x="60" y="885" class="s">• аналитика и «Метрики»</text>
+  <text x="60" y="910" class="s">• демо NLP</text>
+  <line x1="185" y1="640" x2="185" y2="698" class="ln" marker-end="url(#a)"/>
+
+  <!-- Backend контейнер -->
+  <rect x="420" y="110" width="720" height="830" rx="16" fill="#f5f6f8" stroke="#607d8b" stroke-width="2.5" stroke-dasharray="8 5"/>
+  <text x="780" y="138" text-anchor="middle" class="t">Backend · FastAPI · :8000 · сервис api</text>
+
+  <rect x="440" y="160" width="80" height="760" rx="10" fill="#cfd8dc" stroke="#546e7a" stroke-width="2"/>
+  <text transform="translate(487,540) rotate(-90)" text-anchor="middle" class="t">REST API  /api/v1   ·   Swagger /docs</text>
+
+  <!-- стрелки бот/UI -> API -->
+  <line x1="332" y1="365" x2="438" y2="365" class="ln" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="385" y="350" text-anchor="middle" class="l">HTTP</text>
+  <line x1="332" y1="815" x2="438" y2="815" class="ln" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="385" y="800" text-anchor="middle" class="l">HTTP</text>
+
+  <!-- левая внутренняя колонка -->
+  <rect x="550" y="160" width="270" height="150" rx="10" fill="#fff" stroke="#546e7a" stroke-width="2"/>
+  <text x="685" y="190" text-anchor="middle" class="t">Сервисы</text>
+  <text x="566" y="220" class="s">• машина статусов</text>
+  <text x="566" y="244" class="s">• маршрутизация по правилам</text>
+  <text x="566" y="268" class="s">• дубли · контрольные сроки</text>
+  <text x="566" y="292" class="s">• решения сотрудника</text>
+
+  <rect x="550" y="330" width="270" height="150" rx="10" fill="#fff3e0" stroke="#fb8c00" stroke-width="2"/>
+  <text x="685" y="360" text-anchor="middle" class="t">Guardrails</text>
+  <text x="566" y="390" class="s">повторная проверка маршрута</text>
+  <text x="566" y="414" class="s">после агента; срочность,</text>
+  <text x="566" y="438" class="s">низкая уверенность, чужой</text>
+  <text x="566" y="462" class="s">адрес → ручная проверка</text>
+
+  <rect x="550" y="500" width="270" height="150" rx="10" fill="#fff" stroke="#546e7a" stroke-width="2"/>
+  <text x="685" y="530" text-anchor="middle" class="t">Уведомления (outbox)</text>
+  <text x="566" y="560" class="s">сообщения гражданину</text>
+  <text x="566" y="584" class="s">ждут в таблице, бот забирает</text>
+  <text x="566" y="608" class="s">их через API; 5 попыток</text>
+  <text x="566" y="632" class="s">доставки, ничего не теряется</text>
+
+  <rect x="550" y="670" width="270" height="250" rx="10" fill="#fff" stroke="#546e7a" stroke-width="2"/>
+  <text x="685" y="700" text-anchor="middle" class="t">Живые метрики</text>
+  <text x="685" y="722" text-anchor="middle" class="m">GET /analytics/agent</text>
+  <text x="566" y="754" class="s">Task success, Tool calling,</text>
+  <text x="566" y="778" class="s">Latency p50/p95, токены,</text>
+  <text x="566" y="802" class="s">стоимость, argument accuracy</text>
+  <text x="566" y="834" class="s">считаются по agent_runs,</text>
+  <text x="566" y="858" class="s">agent_trace и решениям</text>
+  <text x="566" y="882" class="s">сотрудников (reviews)</text>
+
+  <!-- правая внутренняя колонка -->
+  <rect x="850" y="160" width="270" height="320" rx="10" fill="#ede7f6" stroke="#5e35b1" stroke-width="2.5"/>
+  <text x="985" y="190" text-anchor="middle" class="t">Агент</text>
+  <text x="985" y="212" text-anchor="middle" class="m">AGENT_MODE=llm | rule_based</text>
+  <text x="866" y="242" class="s">модель сама выбирает</text>
+  <text x="866" y="264" class="s">следующий инструмент:</text>
+  <text x="878" y="292" class="m">analyze_text</text>
+  <text x="878" y="314" class="m">search_similar</text>
+  <text x="878" y="336" class="m">find_department</text>
+  <text x="878" y="358" class="m">validate_route</text>
+  <text x="878" y="380" class="m">calculate_deadline</text>
+  <text x="878" y="402" class="m">finish</text>
+  <text x="866" y="434" class="s">лимит шагов, таймаут,</text>
+  <text x="866" y="456" class="s">трассировка каждого шага</text>
+
+  <rect x="850" y="500" width="270" height="150" rx="10" fill="#ede7f6" stroke="#5e35b1" stroke-width="2"/>
+  <text x="985" y="530" text-anchor="middle" class="t">Анализ текста</text>
+  <text x="985" y="552" text-anchor="middle" class="m">app/ai · EXTRACTOR=llm</text>
+  <text x="866" y="582" class="s">тема, срочность, адрес,</text>
+  <text x="866" y="606" class="s">уверенность; без ключа —</text>
+  <text x="866" y="630" class="s">эвристический анализатор</text>
+
+  <rect x="850" y="670" width="270" height="250" rx="10" fill="#fff" stroke="#546e7a" stroke-width="2"/>
+  <text x="985" y="700" text-anchor="middle" class="t">Слой данных</text>
+  <text x="866" y="732" class="s">SQLAlchemy 2 + Alembic</text>
+  <text x="866" y="756" class="s">(миграции 0001–0003)</text>
+  <text x="866" y="788" class="s">при старте: миграции,</text>
+  <text x="866" y="812" class="s">справочники ведомств</text>
+  <text x="866" y="836" class="s">и правил, 12 демо-</text>
+  <text x="866" y="860" class="s">обращений</text>
+
+  <!-- внутренние связи -->
+  <line x1="848" y1="405" x2="822" y2="405" class="ln" marker-end="url(#a)"/>
+  <line x1="985" y1="480" x2="985" y2="498" class="ln" marker-end="url(#a)"/>
+
+  <!-- LLM -->
+  <rect x="1220" y="160" width="340" height="300" rx="14" fill="#fce4ec" stroke="#d81b60" stroke-width="2.5"/>
+  <text x="1390" y="196" text-anchor="middle" class="t">LLM · cloud.ru</text>
+  <text x="1390" y="220" text-anchor="middle" class="s">Foundation Models</text>
+  <text x="1390" y="246" text-anchor="middle" class="m">GigaChat-4-708B-A41</text>
+  <text x="1240" y="282" class="s">• OpenAI-совместимый API</text>
+  <text x="1240" y="306" class="s">• function calling (tools)</text>
+  <text x="1240" y="330" class="s">• также: нативный GigaChat,</text>
+  <text x="1256" y="352" class="s">OpenAI; без ключа — mock</text>
+  <text x="1240" y="386" class="s">• при сбое: 503 LLM_UNAVAILABLE,</text>
+  <text x="1256" y="410" class="s">обращение → ручная проверка</text>
+  <line x1="1122" y1="260" x2="1218" y2="260" class="ln" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="1170" y="248" text-anchor="middle" class="l">tools</text>
+  <line x1="1122" y1="560" x2="1218" y2="420" class="ln" marker-end="url(#a)"/>
+  <text x="1190" y="520" text-anchor="middle" class="l">JSON</text>
+
+  <!-- PostgreSQL -->
+  <path d="M1220,545 a170,26 0 0,1 340,0 v350 a170,26 0 0,1 -340,0 z" fill="#e0f2f1" stroke="#00897b" stroke-width="2.5"/>
+  <ellipse cx="1390" cy="545" rx="170" ry="26" fill="#b2dfdb" stroke="#00897b" stroke-width="2.5"/>
+  <text x="1390" y="551" text-anchor="middle" class="t">PostgreSQL 16</text>
+  <text x="1390" y="596" text-anchor="middle" class="m">сервис db · volume pgdata</text>
+  <text x="1245" y="630" class="m">requests  request_analysis</text>
+  <text x="1245" y="654" class="m">departments  routing_rules</text>
+  <text x="1245" y="678" class="m">request_links  deadlines</text>
+  <text x="1245" y="702" class="m">reviews  action_drafts</text>
+  <text x="1245" y="726" class="m">agent_runs  agent_trace</text>
+  <text x="1245" y="750" class="m">notifications</text>
+  <text x="1245" y="774" class="m">citizen_replies</text>
+  <text x="1245" y="798" class="m">request_messages</text>
+  <text x="1245" y="836" class="s">CHECK-ограничения, индексы,</text>
+  <text x="1245" y="860" class="s">уникальность регистрации</text>
+  <line x1="1122" y1="790" x2="1218" y2="790" class="ln" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="1170" y="778" text-anchor="middle" class="l">SQL</text>
+
+  <!-- Оценка -->
+  <rect x="40" y="970" width="1520" height="80" rx="12" fill="#fffde7" stroke="#f9a825" stroke-width="2"/>
+  <text x="60" y="1003" class="t">Оценка качества (офлайн)</text>
+  <text x="350" y="1003" class="m">python -m app.evaluation</text>
+  <text x="60" y="1032" class="s">40 эталонных обращений (data/test_cases.json) → настоящий API на чистой SQLite → evaluation/reports/*.json|md → вкладка «Оценка на тестовом наборе» на странице «Метрики»</text>
+</svg>
