@@ -221,8 +221,41 @@ def test_chat_unavailable_without_telegram(client, create):
     rid = create(NORMAL)["id"]
     r = client.post(f"/api/v1/requests/{rid}/messages", json={"text": "привет"})
     assert r.status_code == 409 and r.json()["code"] == "NO_CITIZEN_CHANNEL"
-    assert client.get(f"/api/v1/requests/{rid}/messages").json() == {"request_id": rid, "can_send": False, "items": []}
+    assert client.get(f"/api/v1/requests/{rid}/messages").json() == {
+        "request_id": rid, "can_send": False, "closed": False, "items": [],
+    }
     assert client.post(f"/api/v1/requests/{rid}/messages", json={"text": "  "}).status_code == 422
+
+
+def test_chat_closed_after_reject(client, create):
+    rid = _tg(create)["id"]
+    _analyze(client, rid)
+    assert client.post(f"/api/v1/requests/{rid}/messages", json={"text": "Уточните адрес"}).status_code == 201
+    client.post(f"/api/v1/requests/{rid}/review", json={"decision": "reject", "comment": "троллинг"})
+
+    chat = client.get(f"/api/v1/requests/{rid}/messages").json()
+    assert chat["closed"] is True and chat["can_send"] is False
+    assert len(chat["items"]) == 2  # история остаётся: сообщение сотрудника + уведомление об отказе
+
+    r = client.post(f"/api/v1/requests/{rid}/messages/citizen", json={"citizen_chat_id": CHAT, "text": "ez"})
+    assert r.status_code == 409 and r.json()["code"] == "REQUEST_CLOSED"
+    r = client.post(f"/api/v1/requests/{rid}/messages", json={"text": "ещё вопрос"})
+    assert r.status_code == 409 and r.json()["code"] == "REQUEST_CLOSED"
+    # чужой chat_id по-прежнему не узнаёт о существовании обращения
+    r = client.post(f"/api/v1/requests/{rid}/messages/citizen", json={"citizen_chat_id": "1", "text": "x"})
+    assert r.status_code == 404
+    assert len(client.get(f"/api/v1/requests/{rid}/messages").json()["items"]) == 2
+
+
+def test_chat_closed_after_resolve(client, create):
+    rid = _tg(create)["id"]
+    _analyze(client, rid)
+    _register(client, rid)
+    assert client.get(f"/api/v1/requests/{rid}/messages").json()["closed"] is False
+    client.post(f"/api/v1/requests/{rid}/resolve", json={"comment": "Сделано"})
+    assert client.get(f"/api/v1/requests/{rid}/messages").json()["closed"] is True
+    r = client.post(f"/api/v1/requests/{rid}/messages/citizen", json={"citizen_chat_id": CHAT, "text": "спасибо!"})
+    assert r.status_code == 409 and r.json()["code"] == "REQUEST_CLOSED"
 
 
 def test_analysis_text_includes_chat(db):

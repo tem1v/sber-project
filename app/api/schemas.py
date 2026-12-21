@@ -361,7 +361,8 @@ class ChatItemOut(BaseModel):
 
 class ChatOut(BaseModel):
     request_id: int
-    can_send: bool
+    can_send: bool  # есть канал связи и обращение не закрыто
+    closed: bool = False  # обращение выполнено или отклонено — чат завершён
     items: list[ChatItemOut]
 
 

@@ -256,3 +256,43 @@ async def test_chat_reply_by_quoting(bot, client):
     await bot.handle_update(msg("Пятый этаж", reply_to=bot.fake.last()["message_id"]))
     assert bot.fake.last()["text"] == texts.CHAT_SENT
     assert client.get("/api/v1/requests/1/messages").json()["items"][-1]["text"] == "Пятый этаж"
+
+
+@pytest.mark.anyio
+async def test_chat_closed_when_request_rejected(bot, client):
+    await bot.handle_update(msg(NORMAL))
+    client.post("/api/v1/requests/1/messages", json={"text": "Уточните, что случилось"})
+    await bot.deliver_notifications()
+    employee_msg = bot.fake.last()["message_id"]
+    await bot.handle_update(callback("chat:1"))
+    await bot.handle_update(msg("глотай пыль"))
+    assert bot.fake.last()["text"] == texts.CHAT_SENT
+
+    client.post("/api/v1/requests/1/review", json={"decision": "reject", "comment": "троллинг"})
+    await bot.deliver_notifications()
+    # гражданин получил отказ и явное сообщение, что чат завершён
+    assert "№1" in bot.fake.sent[-2]["text"]
+    assert bot.fake.last()["text"] == texts.CHAT_CLOSED.format(id=1)
+    assert 1 not in bot.chats.values()
+
+    # ответ «реплаем» на старое сообщение сотрудника в закрытое обращение не попадает
+    await bot.handle_update(msg("а я всё равно пишу сюда", reply_to=employee_msg))
+    assert bot.fake.last()["text"] == texts.CHAT_CLOSED.format(id=1)
+    citizen = [i for i in client.get("/api/v1/requests/1/messages").json()["items"] if i["direction"] == "from_citizen"]
+    assert [i["text"] for i in citizen] == ["глотай пыль"]
+
+
+@pytest.mark.anyio
+async def test_old_chat_button_after_close(bot, client):
+    await bot.handle_update(msg(NORMAL))
+    client.post("/api/v1/requests/1/messages", json={"text": "Вопрос"})
+    await bot.deliver_notifications()
+    client.post("/api/v1/requests/1/review", json={"decision": "reject"})
+    await bot.deliver_notifications()
+    # гражданин не был в чате — лишнего сообщения о закрытии нет
+    assert texts.CHAT_CLOSED.format(id=1) not in [m["text"] for m in bot.fake.sent]
+    # нажал старую кнопку «Ответить в чат» уже после отказа
+    await bot.handle_update(callback("chat:1"))
+    await bot.handle_update(msg("ну и что дальше"))
+    assert bot.fake.last()["text"] == texts.CHAT_CLOSED.format(id=1)
+    assert 1 not in bot.chats.values()

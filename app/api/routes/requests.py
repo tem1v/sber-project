@@ -135,14 +135,15 @@ def chat(request_id: RequestId, db: DB) -> ChatOut:
     req = svc.get_request(db, request_id)
     return ChatOut(
         request_id=req.id,
-        can_send=notifications.has_citizen_channel(req),
+        can_send=notifications.has_citizen_channel(req) and not notifications.is_closed(req),
+        closed=notifications.is_closed(req),
         items=[ChatItemOut.model_validate(i) for i in notifications.timeline(req)],
     )
 
 
 @router.post("/{request_id}/messages", status_code=201, response_model=ChatItemOut, responses=ERRORS)
 def send_message(request_id: RequestId, body: ChatMessageIn, db: DB) -> ChatItemOut:
-    """Сообщение сотрудника гражданину (доставит бот). 409 NO_CITIZEN_CHANNEL, если связи нет."""
+    """Сообщение сотрудника гражданину (доставит бот). 409 NO_CITIZEN_CHANNEL / REQUEST_CLOSED."""
     req = svc.get_request(db, request_id)
     m = notifications.send_employee_message(db, req, body.author, body.text)
     return ChatItemOut(id=f"m{m.id}", direction=m.direction, kind="chat", author=m.author, text=m.text,
@@ -151,7 +152,7 @@ def send_message(request_id: RequestId, body: ChatMessageIn, db: DB) -> ChatItem
 
 @router.post("/{request_id}/messages/citizen", status_code=201, response_model=ChatItemOut, responses=ERRORS)
 def citizen_message(request_id: RequestId, body: CitizenMessageIn, db: DB) -> ChatItemOut:
-    """Сообщение гражданина в чате (из бота). Учитывается при повторном анализе."""
+    """Сообщение гражданина в чате (из бота). 409 REQUEST_CLOSED после выполнения или отказа."""
     req = svc.get_request(db, request_id)
     m = notifications.add_citizen_message(db, req, body.citizen_chat_id, body.text)
     return ChatItemOut(id=f"m{m.id}", direction=m.direction, kind="chat", author=m.author, text=m.text,

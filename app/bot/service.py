@@ -66,6 +66,10 @@ class FloodGuard:
         return "ok"
 
 
+# Уведомления, после которых обращение закрыто и переписка по нему завершается.
+CLOSING_KINDS = frozenset({"resolved", "rejected"})
+
+
 class CitizenBot:
     def __init__(self, messenger: Messenger, backend: BackendClient, *, flood: FloodGuard | None = None) -> None:
         self.tg = messenger
@@ -204,13 +208,29 @@ class CitizenBot:
         try:
             await self.backend.citizen_message(request_id, chat_id, text)
         except BackendError as exc:
-            if exc.status == 404:
+            if exc.code == "REQUEST_CLOSED":
+                self._close_dialogs(chat_id, request_id)
+                await self.tg.send_message(chat_id, texts.CHAT_CLOSED.format(id=request_id))
+            elif exc.status == 404:
                 self.chats.pop(chat_id, None)
                 await self.tg.send_message(chat_id, texts.CHAT_LEFT)
             else:
                 await self.tg.send_message(chat_id, texts.SERVICE_DOWN)
             return
         await self.tg.send_message(chat_id, texts.CHAT_SENT)
+
+    def _close_dialogs(self, chat_id: str, request_id: int) -> bool:
+        """Выйти из чата и ожидания ответа по закрытому обращению. True — если что-то было открыто."""
+        closed = False
+        if self.chats.get(chat_id) == request_id:
+            del self.chats[chat_id]
+            closed = True
+        if self.awaiting.get(chat_id) == request_id:
+            del self.awaiting[chat_id]
+            closed = True
+        # sent_messages не чистим: ответ «реплаем» на старое сообщение получит понятный отказ,
+        # а не превратится молча в новое обращение.
+        return closed
 
     # ── исходящие уведомления (outbox) ──────────────────────
     async def deliver_notifications(self) -> int:
@@ -236,6 +256,12 @@ class CitizenBot:
                 continue
             if item["kind"] in ("clarification", "message") and sent and "message_id" in sent:
                 self.sent_messages[(str(item["recipient"]), sent["message_id"])] = (request_id, item["kind"])
+            if item["kind"] in CLOSING_KINDS and self._close_dialogs(str(item["recipient"]), request_id):
+                # Гражданин был в чате или отвечал на уточнение — явно говорим, что переписка завершена.
+                try:
+                    await self.tg.send_message(item["recipient"], texts.CHAT_CLOSED.format(id=request_id))
+                except Exception:  # noqa: BLE001 — само уведомление уже доставлено
+                    log.warning("Не удалось сообщить о закрытии чата #%s", request_id)
             try:
                 await self.backend.mark_sent(item["id"])
             except BackendError:

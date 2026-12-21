@@ -56,10 +56,15 @@ def render_chat(store, record) -> None:
             st.warning(f"Чат недоступен: {exc}")
             return
         st.session_state[f"chat-can-send-{record.id}"] = data["can_send"]
+        st.session_state[f"chat-closed-{record.id}"] = data.get("closed", False)
         with st.container(height=360):
             _render_items(data["items"])
 
     _history()
+    if st.session_state.get(f"chat-closed-{record.id}", False):
+        st.info("🔒 Обращение закрыто (выполнено или отклонено) — чат завершён. "
+                "Новые сообщения гражданина по нему не принимаются.")
+        return
     if not st.session_state.get(f"chat-can-send-{record.id}", False):
         st.caption("Чат доступен для обращений из Telegram: у этого обращения нет канала связи с гражданином.")
         return

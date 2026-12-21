@@ -167,6 +167,22 @@ def analysis_text(req: Request) -> str:
 
 # --- чат сотрудника с гражданином -------------------------------------------------
 
+# Конечные статусы: обращение закрыто, переписка по нему больше не ведётся.
+CLOSED_STATUSES = frozenset({RequestStatus.RESOLVED, RequestStatus.REJECTED})
+
+
+def is_closed(req: Request) -> bool:
+    return req.status in CLOSED_STATUSES
+
+
+def _ensure_open(req: Request) -> None:
+    if is_closed(req):
+        raise ConflictError(
+            f"Обращение №{req.id} закрыто: чат по нему завершён",
+            code="REQUEST_CLOSED",
+            details={"status": req.status},
+        )
+
 
 def send_employee_message(db: Session, req: Request, author: str, text: str) -> RequestMessage:
     """Сообщение сотрудника: сохраняется в чате и ставится в outbox (бот доставит в Telegram)."""
@@ -176,6 +192,7 @@ def send_employee_message(db: Session, req: Request, author: str, text: str) -> 
             code="NO_CITIZEN_CHANNEL",
             details={"channel": req.source_channel},
         )
+    _ensure_open(req)
     notification = enqueue(
         db, req, NotificationKind.MESSAGE,
         f"💬 Сотрудник администрации по обращению №{req.id}:\n{text}",
@@ -199,6 +216,7 @@ def send_employee_message(db: Session, req: Request, author: str, text: str) -> 
 def add_citizen_message(db: Session, req: Request, chat_id: str, text: str) -> RequestMessage:
     if not req.citizen_chat_id or req.citizen_chat_id != chat_id:
         raise NotFoundError(f"Обращение #{req.id} не найдено", details={"request_id": req.id})
+    _ensure_open(req)
     message = RequestMessage(
         request_id=req.id, direction=MessageDirection.FROM_CITIZEN.value, author="citizen", text=text,
         created_at=utcnow(),
