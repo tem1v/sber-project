@@ -262,3 +262,14 @@ def test_openai_falls_back_to_json_protocol():
 def test_json_protocol_garbage():
     assert reply_from_json_text("не знаю") == []
     assert reply_from_json_text('{"tool": "x", "arguments": "{oops"}')[0].arguments is None
+
+
+def test_rate_limit_backoff_respects_retry_after():
+    import httpx
+
+    from app.ai.llm_service import RATE_LIMIT_MAX_WAIT_S, retry_delay
+
+    assert retry_delay(0, httpx.Response(429, headers={"Retry-After": "3"})) == 3.0
+    assert retry_delay(0, httpx.Response(429, headers={"Retry-After": "600"})) == RATE_LIMIT_MAX_WAIT_S
+    assert retry_delay(1, httpx.Response(429)) == 4.0  # без заголовка — экспоненциально, дольше обычного
+    assert retry_delay(0, httpx.Response(503)) < 1.0

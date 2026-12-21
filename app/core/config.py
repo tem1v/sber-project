@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.0
     llm_max_tokens: int = 2000
     llm_timeout_seconds: float = 45.0
-    llm_max_retries: int = 1
+    llm_max_retries: int = 3  # повторы при 429/5xx и сбоях сети
 
     # GigaChat. Ключ только из окружения, в репозиторий не коммитится.
     gigachat_auth_key: SecretStr | None = None

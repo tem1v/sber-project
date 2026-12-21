@@ -70,12 +70,26 @@ class LLMClient(Protocol):
     def close(self) -> None: ...
 
 
-def _retry_delay(attempt: int) -> float:
+RATE_LIMIT_MAX_WAIT_S = 15.0
+
+
+def _retry_delay(attempt: int, response: "httpx.Response | None" = None) -> float:
+    """Пауза перед повтором. На 429 (лимит провайдера) ждём дольше и учитываем Retry-After."""
+    if response is not None and response.status_code == 429:
+        retry_after = response.headers.get("Retry-After", "")
+        try:
+            return min(RATE_LIMIT_MAX_WAIT_S, max(0.0, float(retry_after)))
+        except ValueError:
+            return min(RATE_LIMIT_MAX_WAIT_S, 2.0 * (2**attempt))
     return min(4.0, 0.6 * (2**attempt))
 
 
-def _backoff(attempt: int) -> None:
-    time.sleep(_retry_delay(attempt))
+def retry_delay(attempt: int, response: "httpx.Response | None" = None) -> float:
+    return _retry_delay(attempt, response)
+
+
+def _backoff(attempt: int, response: "httpx.Response | None" = None) -> None:
+    time.sleep(_retry_delay(attempt, response))
 
 
 class GigaChatClient:
@@ -183,7 +197,7 @@ class GigaChatClient:
                             detail=response.text[:300],
                         )
                         logger.warning("GigaChat HTTP %s, повтор %s", response.status_code, attempt + 1)
-                        _backoff(attempt)
+                        _backoff(attempt, response)
                         continue
                     raise LLMUnavailableError(
                         f"GigaChat вернул HTTP {response.status_code}",
@@ -273,7 +287,7 @@ class OpenAICompatClient:
                         last_error = LLMUnavailableError(
                             f"LLM вернула HTTP {response.status_code}", detail=response.text[:300]
                         )
-                        _backoff(attempt)
+                        _backoff(attempt, response)
                         continue
                     raise LLMUnavailableError(
                         f"LLM вернула HTTP {response.status_code}", detail=response.text[:300]

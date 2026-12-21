@@ -20,7 +20,7 @@ from typing import Any, Protocol
 import httpx
 
 from app.ai.extraction import parse_json_object
-from app.ai.llm_service import LLMAuthError, LLMError, LLMUnavailableError
+from app.ai.llm_service import LLMAuthError, LLMError, LLMUnavailableError, retry_delay
 from app.core.config import Settings
 
 _RETRYABLE = {408, 409, 425, 429, 500, 502, 503, 504}
@@ -120,7 +120,7 @@ class _HttpChat:
             if response.status_code in {401, 403}:
                 raise LLMAuthError("Провайдер отклонил ключ", detail=response.text[:300])
             if response.status_code in _RETRYABLE and attempt + 1 < self._attempts:
-                time.sleep(min(2.0, 0.5 * 2**attempt))
+                time.sleep(retry_delay(attempt, response))  # на 429 — дольше, с учётом Retry-After
                 continue
             return response
         raise LLMUnavailableError("LLM недоступна (таймаут или сеть)", detail=str(last))
